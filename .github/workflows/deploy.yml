@@ -21,9 +21,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm config set audit false && npm config set fund false
+      - name: Install dependencies (retry on transient npm failures)
+        run: |
+          for i in 1 2 3; do
+            rm -rf node_modules
+            npm ci && break
+            echo "npm ci failed (attempt $i), retrying..."
+            sleep 5
+          done
       - run: npm run build
       - name: SPA fallback (deep-link 404 -> index.html)
         run: cp dist/index.html dist/404.html
