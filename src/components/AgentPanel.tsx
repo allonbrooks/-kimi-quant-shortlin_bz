@@ -201,9 +201,9 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
     <div>
       {/* 头部 */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-        <h2 className="flex items-center gap-2 font-semibold text-fuchsia-300">
+        <h2 className="flex items-center gap-2 font-semibold text-blue-300">
           <Bot size={18} /> AI · 量化超短线
-          <span className="rounded bg-fuchsia-500/20 px-2 py-0.5 text-xs">模拟自动交易</span>
+          <span className="rounded bg-blue-500/20 px-2 py-0.5 text-xs">模拟自动交易</span>
           <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
             running ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-600/40 text-slate-400'}`}>
             <span className={`h-1.5 w-1.5 rounded-full ${running ? 'animate-pulse bg-emerald-400' : 'bg-slate-500'}`} />
@@ -214,7 +214,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             {lastScan && <span>最近扫描 {lastScan}</span>}
             {running
-              ? <span className="text-fuchsia-300">{fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}自动扫描</span>
+              ? <span className="text-blue-300">{fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}自动扫描</span>
               : <span>已暂停：不自动扫描，可点「立即扫描」手动刷新行情</span>}
           </div>
         )}
@@ -222,8 +222,8 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
 
       {!account ? (
         /* —— 未创建账户：资金设置引导 —— */
-        <div className="rounded-xl border border-dashed border-fuchsia-500/50 bg-slate-800/60 p-6 text-center">
-          <Bot size={36} className="mx-auto mb-3 text-fuchsia-400" />
+        <div className="rounded-xl border border-dashed border-blue-500/50 bg-slate-800/60 p-6 text-center">
+          <Bot size={36} className="mx-auto mb-3 text-blue-400" />
           <p className="mb-1 text-sm font-medium text-slate-200">创建AI模拟账户</p>
           <p className="mx-auto mb-4 max-w-md text-xs leading-relaxed text-slate-400">
             设置一笔独立的模拟资金。启动后，AI将按你设定的决策频率（{fmtInterval(cfg.scanIntervalMs)}，可在参数设置中调整，最低 500 毫秒）
@@ -237,7 +237,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                 className="w-28 bg-transparent px-1 py-2 text-sm outline-none" />
             </div>
             <button onClick={createAccount}
-              className="whitespace-nowrap rounded-lg bg-fuchsia-500 px-4 py-2 text-sm font-semibold text-white hover:bg-fuchsia-600">
+              className="whitespace-nowrap rounded-lg bg-blue-500 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-600">
               创建账户
             </button>
           </div>
@@ -249,7 +249,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           <div className="flex flex-wrap items-center gap-2 mb-3">
             <button onClick={toggleRunning}
               className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold text-white ${
-                running ? 'bg-amber-500 hover:bg-amber-600' : 'bg-fuchsia-500 hover:bg-fuchsia-600'}`}>
+                running ? 'bg-amber-500 hover:bg-amber-600' : 'bg-blue-500 hover:bg-blue-600'}`}>
               {running ? <><Pause size={14} /> 暂停AI</> : <><Play size={14} /> 启动AI</>}
             </button>
             <button onClick={() => scan(true)} disabled={scanning}
@@ -348,7 +348,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                           )}
                         </td>
                         <td className="max-w-[200px] truncate px-3 py-2 text-xs text-slate-400" title={h.signals.join('；')}>
-                          <span className="mr-1 rounded bg-fuchsia-500/20 px-1 text-fuchsia-300">{h.score}</span>
+                          <span className="mr-1 rounded bg-blue-500/20 px-1 text-blue-300">{h.score}</span>
                           {h.signals[0] ?? ''}
                         </td>
                       </tr>
@@ -368,7 +368,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
             <div className="flex items-center gap-1 bg-slate-800/70 px-3 py-2">
               {([['trades', '操作记录'], ['logs', 'AI日志']] as const).map(([k, label]) => (
                 <button key={k} onClick={() => setTab(k)}
-                  className={`rounded-md px-3 py-1 text-xs ${tab === k ? 'bg-fuchsia-500 text-white' : 'text-slate-400 hover:text-slate-200'}`}>
+                  className={`rounded-md px-3 py-1 text-xs ${tab === k ? 'bg-blue-500 text-white' : 'text-slate-400 hover:text-slate-200'}`}>
                   {label}{k === 'trades' ? `（${account.trades.length}）` : k === 'logs' ? `（${account.logs.length}）` : ''}
                 </button>
               ))}
@@ -473,13 +473,13 @@ function SettingsModal({ cfg, onSave, onClose }: {
 }) {
   const [c, setC] = useState<AgentConfig>({ ...cfg })
   const num = (v: string, fb: number) => { const n = Number(v); return isNaN(n) ? fb : n }
-  const inp = 'w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-100 outline-none focus:border-fuchsia-500'
+  const inp = 'w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-500'
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-xl border border-slate-600 bg-slate-800 p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h3 className="flex items-center gap-2 font-semibold text-slate-100">
-            <Settings2 size={16} className="text-fuchsia-400" /> AI参数设置
+            <Settings2 size={16} className="text-blue-400" /> AI参数设置
           </h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-200"><X size={18} /></button>
         </div>
@@ -497,7 +497,7 @@ function SettingsModal({ cfg, onSave, onClose }: {
           <div className="mt-2 flex flex-wrap gap-1.5">
             {[{ l: '500毫秒', v: 500 }, { l: '1秒', v: 1000 }, { l: '3秒', v: 3000 }, { l: '10秒', v: 10000 }, { l: '30秒', v: 30000 }, { l: '60秒', v: 60000 }].map(p => (
               <button key={p.v} type="button" onClick={() => setC({ ...c, scanIntervalMs: p.v })}
-                className={`rounded-md px-2 py-1 text-[11px] ${c.scanIntervalMs === p.v ? 'bg-fuchsia-500 text-white' : 'border border-slate-600 text-slate-400 hover:text-slate-200'}`}>
+                className={`rounded-md px-2 py-1 text-[11px] ${c.scanIntervalMs === p.v ? 'bg-blue-500 text-white' : 'border border-slate-600 text-slate-400 hover:text-slate-200'}`}>
                 {p.l}
               </button>
             ))}
@@ -542,7 +542,7 @@ function SettingsModal({ cfg, onSave, onClose }: {
             <span className="ml-1 text-slate-500">（当日买入次日才可卖出，更贴近实盘）</span>
           </span>
           <input type="checkbox" checked={c.respectT1} onChange={e => setC({ ...c, respectT1: e.target.checked })}
-            className="h-4 w-4 accent-fuchsia-500" />
+            className="h-4 w-4 accent-blue-500" />
         </label>
 
         {/* 底仓 T+0 做T */}
@@ -553,7 +553,7 @@ function SettingsModal({ cfg, onSave, onClose }: {
               <span className="ml-1 font-normal text-slate-500">（卖旧股买新股，不违反 T+1）</span>
             </span>
             <input type="checkbox" checked={c.enableT0} onChange={e => setC({ ...c, enableT0: e.target.checked })}
-              className="h-4 w-4 accent-fuchsia-500" />
+              className="h-4 w-4 accent-blue-500" />
           </label>
           {c.enableT0 && (
             <>
@@ -579,7 +579,7 @@ function SettingsModal({ cfg, onSave, onClose }: {
           <button onClick={onClose}
             className="rounded-lg border border-slate-600 px-4 py-1.5 text-sm text-slate-300 hover:bg-slate-700">取消</button>
           <button onClick={() => onSave({ ...c, scanIntervalMs: Math.max(MIN_SCAN_MS, Math.floor(c.scanIntervalMs || 60000)) })}
-            className="rounded-lg bg-fuchsia-500 px-4 py-1.5 text-sm font-semibold text-white hover:bg-fuchsia-600">保存</button>
+            className="rounded-lg bg-blue-500 px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-600">保存</button>
         </div>
       </div>
     </div>

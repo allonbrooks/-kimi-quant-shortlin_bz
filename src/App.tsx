@@ -748,7 +748,7 @@ export default function App() {
         </section>
 
         {/* AI · 量化超短线（通栏，位于模拟盘下方） */}
-        <section className="span-all rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/10 p-5">
+        <section className="span-all rounded-xl border border-blue-500/40 bg-blue-500/10 p-5">
           <AgentPanel
             user={user}
             openChart={openChart}
