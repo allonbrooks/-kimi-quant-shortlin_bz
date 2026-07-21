@@ -124,7 +124,7 @@ export function openAgentAccount(initial: number, now: Date): AgentAccount {
   const t = fmtTime(now)
   return {
     startTime: t, initial, cash: initial, positions: [], trades: [],
-    logs: [{ time: t, type: 'info', text: `智能体账户创建，初始模拟资金 ¥${initial.toLocaleString()}。等待启动扫描……` }],
+    logs: [{ time: t, type: 'info', text: `AI账户创建，初始模拟资金 ¥${initial.toLocaleString()}。等待启动扫描……` }],
     prevClose: {}, t0Profit: 0, t0Count: 0, t0Wins: 0,
   }
 }

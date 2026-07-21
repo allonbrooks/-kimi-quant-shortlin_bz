@@ -41,9 +41,9 @@ export async function fetchFundFlow(flow: 'in' | 'out', count = 30): Promise<Fun
 
 export const yi = (v: number) => `${v >= 0 ? '+' : ''}${(v / 1e8).toFixed(2)}亿`
 
-// —— 以下为 AI 智能体超短线模块的数据接口 ——
+// —— 以下为 AI超短线模块的数据接口 ——
 
-// 涨幅异动榜（智能体扫描池）
+// 涨幅异动榜（AI扫描池）
 export interface MoverRow {
   code: string
   name: string
@@ -112,7 +112,7 @@ export async function fetchMoversTencent(stocks: { code: string; name: string }[
   return rows.filter(r => r.pct > 0.5).sort((a, b) => b.pct - a.pct).slice(0, n)
 }
 
-// 智能体扫描（东财优先，腾讯兜底），返回异动池与数据源标记
+// AI扫描（东财优先，腾讯兜底），返回异动池与数据源标记
 export async function fetchMoversAuto(stocks: { code: string; name: string }[], n = 100): Promise<{ movers: MoverRow[]; source: string }> {
   try {
     const movers = await fetchMovers(n)
@@ -124,7 +124,7 @@ export async function fetchMoversAuto(stocks: { code: string; name: string }[], 
   }
 }
 
-// 批量实时报价（含昨收，用于智能体持仓估值与今日盈亏）
+// 批量实时报价（含昨收，用于AI持仓估值与今日盈亏）
 export async function fetchUlistQuotes(codes: string[]): Promise<Record<string, { price: number; prevClose?: number }>> {
   if (!codes.length) return {}
   const secids = codes.map(c => `${c.startsWith('6') ? '1' : '0'}.${c}`).join(',')

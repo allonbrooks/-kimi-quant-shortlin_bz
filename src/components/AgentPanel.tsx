@@ -104,9 +104,9 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
         } else lastScanLogRef.current = now.getTime()
         persist(out)
         for (const e of events) showToast(e.text, e.kind === 'buy' ? 'info' : 'success')
-        if (manual && !events.length) showToast('本轮扫描无交易触发，详见智能体日志')
+        if (manual && !events.length) showToast('本轮扫描无交易触发，详见AI日志')
       } else if (manual) {
-        showToast('已手动刷新行情（智能体暂停中，不会自动交易）')
+        showToast('已手动刷新行情（AI暂停中，不会自动交易）')
       }
       setLastScan(agentFmtTime(now).slice(11))
     } finally { scanBusy.current = false; setScanning(false) }
@@ -127,10 +127,10 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
     setRunning(next)
     saveAgentRunning(user, next)
     if (next) {
-      showToast(`智能体已启动：${fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}自动扫描市场信号并模拟交易`, 'success')
+      showToast(`AI已启动：${fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}自动扫描市场信号并模拟交易`, 'success')
       setTimeout(() => scan(), 300)
     } else {
-      showToast('智能体已暂停：持仓保留，不再自动买卖')
+      showToast('AI已暂停：持仓保留，不再自动买卖')
     }
   }
 
@@ -138,7 +138,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
     const v = Math.floor(Number(capitalInput))
     if (!v || v < 1000) { showToast('初始模拟资金至少 ¥1,000'); return }
     persist(openAgentAccount(v, new Date()))
-    showToast(`智能体账户已创建，模拟资金 ¥${v.toLocaleString()}`, 'success')
+    showToast(`AI账户已创建，模拟资金 ¥${v.toLocaleString()}`, 'success')
   }
 
   const doReset = () => {
@@ -147,13 +147,13 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
     setRunning(false)
     persist(null)
     setQuotes({})
-    showToast('智能体账户已重置，操作记录已清空')
+    showToast('AI账户已重置，操作记录已清空')
   }
 
   const openCashDlg = (dir: 'in' | 'out') => {
     setDlgInput('10000')
     setDlg({
-      title: dir === 'in' ? '智能体账户入金' : '智能体账户出金',
+      title: dir === 'in' ? 'AI账户入金' : 'AI账户出金',
       input: { placeholder: '金额（元），如 10000' },
       okText: '确定',
       onOk: (val: string) => {
@@ -176,7 +176,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
     if (!nTrades && !nLogs) { showToast(scope === 'today' ? '今天还没有记录与日志' : '当前没有记录与日志'); return }
     setDlg({
       title: scope === 'today' ? '清除当天记录与日志' : '清除全部记录与日志',
-      body: `将删除${scope === 'today' ? '今天' : '全部'}操作记录 ${nTrades} 条、智能体日志 ${nLogs} 条（仅清空流水，不影响持仓、资金与收益）。确定吗？`,
+      body: `将删除${scope === 'today' ? '今天' : '全部'}操作记录 ${nTrades} 条、AI日志 ${nLogs} 条（仅清空流水，不影响持仓、资金与收益）。确定吗？`,
       danger: true, okText: '确定清除',
       onOk: () => {
         const cur = stateRef.current.account!
@@ -224,9 +224,9 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
         /* —— 未创建账户：资金设置引导 —— */
         <div className="rounded-xl border border-dashed border-fuchsia-500/50 bg-slate-800/60 p-6 text-center">
           <Bot size={36} className="mx-auto mb-3 text-fuchsia-400" />
-          <p className="mb-1 text-sm font-medium text-slate-200">创建智能体模拟账户</p>
+          <p className="mb-1 text-sm font-medium text-slate-200">创建AI模拟账户</p>
           <p className="mx-auto mb-4 max-w-md text-xs leading-relaxed text-slate-400">
-            设置一笔独立的模拟资金。启动后，AI 智能体将按你设定的决策频率（{fmtInterval(cfg.scanIntervalMs)}，可在参数设置中调整，最低 500 毫秒）
+            设置一笔独立的模拟资金。启动后，AI将按你设定的决策频率（{fmtInterval(cfg.scanIntervalMs)}，可在参数设置中调整，最低 500 毫秒）
             自动扫描全市场异动信号，模拟执行超短线快进快出与底仓 T+0 做T操作，你可以随时查看它的每一笔操作记录与决策理由。
           </p>
           <div className="mx-auto flex max-w-xs items-center justify-center gap-2">
@@ -250,7 +250,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
             <button onClick={toggleRunning}
               className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold text-white ${
                 running ? 'bg-amber-500 hover:bg-amber-600' : 'bg-fuchsia-500 hover:bg-fuchsia-600'}`}>
-              {running ? <><Pause size={14} /> 暂停智能体</> : <><Play size={14} /> 启动智能体</>}
+              {running ? <><Pause size={14} /> 暂停AI</> : <><Play size={14} /> 启动AI</>}
             </button>
             <button onClick={() => scan(true)} disabled={scanning}
               className="flex items-center gap-1.5 rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-300 hover:bg-slate-700/60 disabled:opacity-50">
@@ -270,7 +270,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                 <MinusCircle size={13} /> 出金
               </button>
               <button onClick={() => setDlg({
-                title: '重置智能体账户',
+                title: '重置AI账户',
                 body: '将清空全部持仓、操作记录与日志，且不可恢复。确定重置吗？',
                 danger: true, okText: '确定重置',
                 onOk: () => doReset(),
@@ -305,7 +305,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           <div className="mb-3 overflow-hidden rounded-lg border border-slate-700">
             <div className="flex items-center justify-between bg-slate-800/70 px-3 py-2">
               <span className="text-xs font-medium text-slate-300">
-                智能体持仓（{v?.holdings.length ?? 0}/{cfg.maxPositions}）
+                AI持仓（{v?.holdings.length ?? 0}/{cfg.maxPositions}）
               </span>
               <span className="text-[11px] text-slate-500">点击行可查看该股走势图</span>
             </div>
@@ -358,7 +358,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
               </div>
             ) : (
               <p className="px-3 py-4 text-center text-xs text-slate-500 bg-slate-800/40">
-                {running ? '当前空仓观望中，等待达标信号出现……' : '当前无持仓，点击「启动智能体」开始自动交易'}
+                {running ? '当前空仓观望中，等待达标信号出现……' : '当前无持仓，点击「启动AI」开始自动交易'}
               </p>
             )}
           </div>
@@ -366,7 +366,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           {/* 操作记录 / 日志 */}
           <div className="overflow-hidden rounded-lg border border-slate-700">
             <div className="flex items-center gap-1 bg-slate-800/70 px-3 py-2">
-              {([['trades', '操作记录'], ['logs', '智能体日志']] as const).map(([k, label]) => (
+              {([['trades', '操作记录'], ['logs', 'AI日志']] as const).map(([k, label]) => (
                 <button key={k} onClick={() => setTab(k)}
                   className={`rounded-md px-3 py-1 text-xs ${tab === k ? 'bg-fuchsia-500 text-white' : 'text-slate-400 hover:text-slate-200'}`}>
                   {label}{k === 'trades' ? `（${account.trades.length}）` : k === 'logs' ? `（${account.logs.length}）` : ''}
@@ -392,7 +392,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
             {tab === 'trades' ? (
               <div className="max-h-72 overflow-y-auto">
                 {account.trades.length === 0 ? (
-                  <p className="px-3 py-4 text-center text-xs text-slate-500">暂无操作记录，启动智能体后它将自动记录每一笔模拟买卖</p>
+                  <p className="px-3 py-4 text-center text-xs text-slate-500">暂无操作记录，启动AI后它将自动记录每一笔模拟买卖</p>
                 ) : (
                   <table className="w-full min-w-[640px] text-sm">
                     <thead className="sticky top-0 bg-slate-800">
@@ -452,14 +452,14 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           </div>
 
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
-            智能体基于公开行情信号（涨幅、量比、主力资金、换手率等）自动决策：合成 0-1 信号分，达标自动建仓；触发止盈/止损/持仓超时自动离场；对隔夜底仓可做 T+0 日内做T（现价较昨收涨幅达标高抛旧股，回落或尾盘 14:55 强制回补，卖旧买新不违反 T+1，做T盈亏摊薄成本价）。成交价已计入滑点与冲击成本（{cfg.slippageBps}bp + {cfg.impactBpsPerMillion}bp/百万元）及佣金万 2.5、卖出印花税 0.05%；决策频率 {fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}（行情数据源约 3 秒刷新一次，毫秒级频率下以最新可得报价决策）。操作记录与日志保存在你的浏览器本地（localStorage，按账号隔离）：记录≤500 条、日志≤300 条自动截断，高频扫描日志自动稀疏化，可用「清今天 / 清全部」一键清除。全部使用虚拟资金，仅为量化研究模拟，不构成投资建议。
+            AI基于公开行情信号（涨幅、量比、主力资金、换手率等）自动决策：合成 0-1 信号分，达标自动建仓；触发止盈/止损/持仓超时自动离场；对隔夜底仓可做 T+0 日内做T（现价较昨收涨幅达标高抛旧股，回落或尾盘 14:55 强制回补，卖旧买新不违反 T+1，做T盈亏摊薄成本价）。成交价已计入滑点与冲击成本（{cfg.slippageBps}bp + {cfg.impactBpsPerMillion}bp/百万元）及佣金万 2.5、卖出印花税 0.05%；决策频率 {fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}（行情数据源约 3 秒刷新一次，毫秒级频率下以最新可得报价决策）。操作记录与日志保存在你的浏览器本地（localStorage，按账号隔离）：记录≤500 条、日志≤300 条自动截断，高频扫描日志自动稀疏化，可用「清今天 / 清全部」一键清除。全部使用虚拟资金，仅为量化研究模拟，不构成投资建议。
           </p>
         </>
       )}
 
       {showSettings && (
         <SettingsModal cfg={cfg} onClose={() => setShowSettings(false)}
-          onSave={(c) => { setCfg(c); saveAgentConfig(user, c); setShowSettings(false); showToast('智能体参数已保存，下一轮扫描生效', 'success') }} />
+          onSave={(c) => { setCfg(c); saveAgentConfig(user, c); setShowSettings(false); showToast('AI参数已保存，下一轮扫描生效', 'success') }} />
       )}
     </div>
   )
@@ -479,7 +479,7 @@ function SettingsModal({ cfg, onSave, onClose }: {
       <div className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-xl border border-slate-600 bg-slate-800 p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h3 className="flex items-center gap-2 font-semibold text-slate-100">
-            <Settings2 size={16} className="text-fuchsia-400" /> 智能体参数设置
+            <Settings2 size={16} className="text-fuchsia-400" /> AI参数设置
           </h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-200"><X size={18} /></button>
         </div>
@@ -509,28 +509,28 @@ function SettingsModal({ cfg, onSave, onClose }: {
 
         {/* 基本参数 */}
         <div className="grid grid-cols-2 gap-3">
-          <div><label className="mb-1 block text-xs text-slate-400">最大持仓数（1-5 只）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="最大持仓数（1-5 只）">最大持仓数（1-5 只）</label>
             <input className={inp} type="number" min={1} max={5} value={c.maxPositions}
               onChange={e => setC({ ...c, maxPositions: Math.min(5, Math.max(1, num(e.target.value, 3))) })} /></div>
-          <div><label className="mb-1 block text-xs text-slate-400">单仓资金占比（%）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="单仓资金占比（%）">单仓资金占比（%）</label>
             <input className={inp} type="number" min={10} max={100} value={Math.round(c.positionPct * 100)}
               onChange={e => setC({ ...c, positionPct: Math.min(100, Math.max(10, num(e.target.value, 33))) / 100 })} /></div>
-          <div><label className="mb-1 block text-xs text-slate-400">止盈线（%）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="止盈线（%）">止盈线（%）</label>
             <input className={inp} type="number" step={0.1} value={c.takeProfit}
               onChange={e => setC({ ...c, takeProfit: Math.max(0.5, num(e.target.value, 2.5)) })} /></div>
-          <div><label className="mb-1 block text-xs text-slate-400">止损线（%）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="止损线（%）">止损线（%）</label>
             <input className={inp} type="number" step={0.1} value={c.stopLoss}
               onChange={e => setC({ ...c, stopLoss: Math.min(-0.5, num(e.target.value, -1.5)) })} /></div>
-          <div><label className="mb-1 block text-xs text-slate-400">最长持仓（天）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="最长持仓（天）">最长持仓（天）</label>
             <input className={inp} type="number" min={1} max={10} value={c.maxHoldDays}
               onChange={e => setC({ ...c, maxHoldDays: Math.min(10, Math.max(1, num(e.target.value, 2))) })} /></div>
-          <div><label className="mb-1 block text-xs text-slate-400">信号分阈值（0-1）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="信号分阈值（0-1）">信号分阈值（0-1）</label>
             <input className={inp} type="number" step={0.05} min={0.3} max={0.95} value={c.minScore}
               onChange={e => setC({ ...c, minScore: Math.min(0.95, Math.max(0.3, num(e.target.value, 0.6))) })} /></div>
-          <div><label className="mb-1 block text-xs text-slate-400">滑点（基点，双边各计）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="滑点（基点，双边各计）">滑点（基点，双边各计）</label>
             <input className={inp} type="number" min={0} max={100} value={c.slippageBps}
               onChange={e => setC({ ...c, slippageBps: Math.min(100, Math.max(0, num(e.target.value, 10))) })} /></div>
-          <div><label className="mb-1 block text-xs text-slate-400">冲击成本（基点/百万元）</label>
+          <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="冲击成本（基点/百万元）">冲击成本（基点/百万元）</label>
             <input className={inp} type="number" min={0} max={50} value={c.impactBpsPerMillion}
               onChange={e => setC({ ...c, impactBpsPerMillion: Math.min(50, Math.max(0, num(e.target.value, 5))) })} /></div>
         </div>
@@ -558,13 +558,13 @@ function SettingsModal({ cfg, onSave, onClose }: {
           {c.enableT0 && (
             <>
               <div className="mt-2 grid grid-cols-3 gap-2">
-                <div><label className="mb-1 block text-[11px] text-slate-400">触发涨幅%（较昨收）</label>
+                <div><label className="mb-1 block truncate whitespace-nowrap text-[11px] text-slate-400" title="触发涨幅%（较昨收）">触发涨幅%（较昨收）</label>
                   <input className={inp} type="number" step={0.1} min={0.3} max={9} value={c.t0TriggerPct}
                     onChange={e => setC({ ...c, t0TriggerPct: Math.min(9, Math.max(0.3, num(e.target.value, 1.5))) })} /></div>
-                <div><label className="mb-1 block text-[11px] text-slate-400">回落回补%（较高抛价）</label>
+                <div><label className="mb-1 block truncate whitespace-nowrap text-[11px] text-slate-400" title="回落回补%（较高抛价）">回落回补%（较高抛价）</label>
                   <input className={inp} type="number" step={0.1} min={0.1} max={5} value={c.t0BackPct}
                     onChange={e => setC({ ...c, t0BackPct: Math.min(5, Math.max(0.1, num(e.target.value, 0.8))) })} /></div>
-                <div><label className="mb-1 block text-[11px] text-slate-400">做T仓位占比%</label>
+                <div><label className="mb-1 block truncate whitespace-nowrap text-[11px] text-slate-400" title="做T仓位占比%">做T仓位占比%</label>
                   <input className={inp} type="number" min={10} max={100} step={10} value={Math.round(c.t0Fraction * 100)}
                     onChange={e => setC({ ...c, t0Fraction: Math.min(100, Math.max(10, num(e.target.value, 50))) / 100 })} /></div>
               </div>
