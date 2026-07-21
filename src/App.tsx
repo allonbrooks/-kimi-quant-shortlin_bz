@@ -747,7 +747,7 @@ export default function App() {
           })()}
         </section>
 
-        {/* Kimi 智能体 · 量化超短线（通栏，位于模拟盘下方） */}
+        {/* AI · 量化超短线（通栏，位于模拟盘下方） */}
         <section className="span-all rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/10 p-5">
           <AgentPanel
             user={user}

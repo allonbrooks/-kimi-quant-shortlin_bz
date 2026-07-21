@@ -1,4 +1,4 @@
-// Kimi 智能体 · 量化超短线自动交易（模拟）面板
+// AI · 量化超短线自动交易（模拟）面板
 // 嵌入主 App 的通栏板块，复用 App 的 showToast / 自定义弹窗 / 走势图弹窗机制
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -202,7 +202,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
       {/* 头部 */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <h2 className="flex items-center gap-2 font-semibold text-fuchsia-300">
-          <Bot size={18} /> Kimi 智能体 · 量化超短线
+          <Bot size={18} /> AI · 量化超短线
           <span className="rounded bg-fuchsia-500/20 px-2 py-0.5 text-xs">模拟自动交易</span>
           <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
             running ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-600/40 text-slate-400'}`}>
@@ -226,7 +226,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           <Bot size={36} className="mx-auto mb-3 text-fuchsia-400" />
           <p className="mb-1 text-sm font-medium text-slate-200">创建智能体模拟账户</p>
           <p className="mx-auto mb-4 max-w-md text-xs leading-relaxed text-slate-400">
-            设置一笔独立的模拟资金。启动后，Kimi 智能体将按你设定的决策频率（{fmtInterval(cfg.scanIntervalMs)}，可在参数设置中调整，最低 500 毫秒）
+            设置一笔独立的模拟资金。启动后，AI 智能体将按你设定的决策频率（{fmtInterval(cfg.scanIntervalMs)}，可在参数设置中调整，最低 500 毫秒）
             自动扫描全市场异动信号，模拟执行超短线快进快出与底仓 T+0 做T操作，你可以随时查看它的每一笔操作记录与决策理由。
           </p>
           <div className="mx-auto flex max-w-xs items-center justify-center gap-2">

@@ -41,7 +41,7 @@ export async function fetchFundFlow(flow: 'in' | 'out', count = 30): Promise<Fun
 
 export const yi = (v: number) => `${v >= 0 ? '+' : ''}${(v / 1e8).toFixed(2)}亿`
 
-// —— 以下为 Kimi 智能体超短线模块的数据接口 ——
+// —— 以下为 AI 智能体超短线模块的数据接口 ——
 
 // 涨幅异动榜（智能体扫描池）
 export interface MoverRow {

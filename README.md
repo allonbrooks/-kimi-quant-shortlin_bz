@@ -1,11 +1,25 @@
-# Kimi 量化超短线选股看板
+# AI · 量化超短线选股看板
 
 [![Deploy to GitHub Pages](https://github.com/Aspiration96/kimi-quant-shortline/actions/workflows/deploy.yml/badge.svg)](https://github.com/Aspiration96/kimi-quant-shortline/actions/workflows/deploy.yml)
 [![在线演示](https://img.shields.io/badge/demo-在线演示-brightgreen)](https://aspiration96.github.io/kimi-quant-shortline/)
 
-**🔗 在线演示：https://aspiration96.github.io/kimi-quant-shortline/**（默认账号 `admin` / `admin`）
+**🔗 在线演示：https://aspiration96.github.io/kimi-quant-shortline/**（请自行注册）
 
 一个纯前端的 A 股量化选股信号面板：基于沪深 300 成分股的多因子策略，实时计算买卖信号，内置模拟盘、主力资金监控、市场快讯与自选股功能。无需后端，打开即用。
+
+## 界面截图
+
+**主面板 · AI 智能体自动交易 + 主力资金监控 + 净值曲线**
+
+![主面板](screenshots/dashboard.png)
+
+**模拟盘 · 持仓与成交记录**
+
+![模拟盘](screenshots/paper-trading.png)
+
+**个股分时走势 · 市场快讯 + 自选股**
+
+![个股走势](screenshots/stock-chart.png)
 
 ## 功能特性
 
