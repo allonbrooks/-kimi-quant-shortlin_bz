@@ -23,6 +23,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - run: npm install -g npm@latest
       - run: npm config set audit false && npm config set fund false
       - name: Install dependencies (retry on transient npm failures)
         run: |
