@@ -152,6 +152,46 @@ export function latestPrice(p: Record<string, number> | undefined, fallback: num
   return ds.length ? p[ds[ds.length - 1]] : fallback
 }
 
+// 撤销单笔交易（仅买入/卖出），回滚资金与持仓；codeOf 用股票名称反查代码（来自股票池）
+export function undoTrade(acc: PaperAccount, index: number,
+  codeOf?: (name: string) => string): PaperAccount | { error: string } {
+  const t = acc.trades[index]
+  if (!t) return { error: '交易记录不存在' }
+  const trades = [...acc.trades]
+  let positions = [...acc.positions]
+  let cash = acc.cash
+  if (t.action === '买入') {
+    const m = t.detail.match(/(\d+)股 @ ¥([\d.]+)/)
+    if (!m) return { error: '无法解析该笔买入记录' }
+    const shares = +m[1], price = +m[2]
+    const name = t.detail.replace('[自选] ', '').split(' ')[0]
+    const i = positions.findIndex(p => p.name === name && p.shares === shares)
+    if (i < 0) return { error: `「${name}」已不在持仓中（可能已卖出），请先撤销后续的卖出记录` }
+    positions = positions.filter((_, j) => j !== i)
+    cash = +(cash + shares * price * (1 + FEE_BUY)).toFixed(2)
+  } else if (t.action.includes('卖出')) {
+    const m = t.detail.match(/^(.+?) (\d+)股 @ ¥[\d.]+，回收 ¥([\d.]+)/)
+    if (!m) return { error: '无法解析该笔卖出记录' }
+    const [, name, shares, proceeds] = m
+    if (positions.some(p => p.name === name)) return { error: `当前已持有「${name}」，无法恢复卖出前的持仓` }
+    const next = +(cash - +proceeds).toFixed(2)
+    if (next < 0) return { error: '撤销后可用资金将为负（资金已被后续交易占用），请先撤销后续交易' }
+    cash = next
+    const buy = trades.find((x, j) => j !== index && x.action === '买入' && x.detail.includes(name))
+    const bm = buy ? buy.detail.match(/(\d+)股 @ ¥([\d.]+)/) : null
+    positions.push({
+      code: codeOf?.(name) ?? '', name, shares: +shares,
+      cost: bm ? +(+bm[2] * (1 + FEE_BUY)).toFixed(3) : 0,
+      buyDate: buy ? buy.date : t.date,
+      ...(buy?.detail.startsWith('[自选]') ? { manual: true } : {}),
+    })
+  } else {
+    return { error: '该记录类型（入金/出金等）不支持撤销' }
+  }
+  trades.splice(index, 1)
+  return { ...acc, cash, positions, trades }
+}
+
 // 估值
 export function valueAccount(acc: PaperAccount, prices: Record<string, Record<string, number>>) {
   let marketValue = 0

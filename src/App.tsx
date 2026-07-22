@@ -5,7 +5,7 @@ import { fetchLiveSignals, computeSignals, STRATEGY_WEIGHTS, type LiveSignal, ty
 import { fetchQuote, loadWatchlist, saveWatchlist, fetchTrends, fetchDailyKline, fetchBatchQuotes, type WatchQuote } from './lib/watchlist'
 import {
   loadAccount, saveAccount, resetAccount, openAccount, rebalance, adjustCash, sellPosition, addManualPosition,
-  valueAccount, equityCurve, loadPaperT1, savePaperT1, type PaperAccount,
+  valueAccount, equityCurve, loadPaperT1, savePaperT1, undoTrade, type PaperAccount,
 } from './lib/paper'
 import { fetchFundFlowAuto, yi, type FundFlowItem } from './lib/fundflow'
 import { fetchNews, type NewsItem } from './lib/news'
@@ -257,6 +257,24 @@ export default function App() {
         if ('error' in acc) { showToast(acc.error); return }
         if (user) saveAccount(user, acc); setAccount(acc)
         showToast(`${reason}完成 ✓ ${name} 已按最新价卖出，资金回到可用余额`, 'success')
+      },
+    })
+  }
+
+  const handleUndoTrade = (index: number) => {
+    if (!account) return
+    const t = account.trades[index]
+    if (!t) return
+    const codeOf = (name: string) => (stocks as { code: string; name: string }[]).find(s => s.name === name)?.code ?? ''
+    setDlg({
+      title: '撤销这笔交易', danger: true,
+      body: `确定撤销「${t.date} ${t.action} ${t.detail}」吗？将回滚对应资金与持仓（撤销买入=退回扣款并移除持仓；撤销卖出=扣回回款并恢复持仓）。`,
+      okText: '确定撤销',
+      onOk: () => {
+        const r = undoTrade(account, index, codeOf)
+        if ('error' in r) { showToast(r.error); return }
+        if (user) saveAccount(user, r); setAccount(r)
+        showToast('已撤销该笔交易 ✓ 资金与持仓已回滚', 'success')
       },
     })
   }
@@ -726,11 +744,17 @@ export default function App() {
                   <details className="rounded-lg bg-slate-800/60 p-3 text-sm">
                     <summary className="cursor-pointer text-slate-400">成交记录（{account.trades.length} 笔）</summary>
                     <div className="mt-2 space-y-1">
-                      {account.trades.slice().reverse().map((t: any, i: any) => (
-                        <div key={i} className="flex gap-3 text-xs">
+                      {account.trades.map((t: any, i: number) => ({ t, i })).reverse().map(({ t, i }: any) => (
+                        <div key={i} className="flex items-center gap-3 text-xs">
                           <span className="text-slate-500">{t.date}</span>
-                          <span className={t.action === '买入' ? 'text-red-400' : t.action === '卖出' ? 'text-emerald-400' : 'text-slate-500'}>{t.action}</span>
+                          <span className={t.action === '买入' ? 'text-red-400' : t.action.includes('卖出') ? 'text-emerald-400' : 'text-slate-500'}>{t.action}</span>
                           <span className="text-slate-300">{t.detail}</span>
+                          {(t.action === '买入' || t.action.includes('卖出')) && (
+                            <button onClick={() => handleUndoTrade(i)} title="撤销此笔交易，回滚资金与持仓"
+                              className="ml-auto shrink-0 rounded border border-slate-600 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-amber-900/40 hover:text-amber-300">
+                              撤销
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
