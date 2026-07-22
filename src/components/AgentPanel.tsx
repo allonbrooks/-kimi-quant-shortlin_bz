@@ -15,6 +15,7 @@ import type { AgentAccount, AgentConfig, AgentVal, AgentTrade } from '../lib/age
 import { fetchMoversAuto, fetchUlistQuotes } from '../lib/fundflow'
 import type { MoverRow } from '../lib/fundflow'
 import { fetchBatchQuotes } from '../lib/watchlist'
+import { MarketCloseSummary, NextDaySignals } from './MarketAnalysis'
 import rawStocks from '../stocks.json'
 
 const STOCKS = rawStocks as { code: string; name: string }[]
@@ -40,7 +41,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
   const [cfg, setCfg] = useState<AgentConfig>(() => loadAgentConfig(user))
   const [running, setRunning] = useState(() => loadAgentRunning(user))
   const [quotes, setQuotes] = useState<Record<string, { price: number; prevClose?: number }>>({})
-  const [tab, setTab] = useState<'trades' | 'logs'>('trades')
+  const [tab, setTab] = useState<'trades' | 'logs' | 'close' | 'outlook'>('trades')
   const [logOpen, setLogOpen] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [lastScan, setLastScan] = useState('')
@@ -387,7 +388,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           {/* 操作记录 / 日志 */}
           <div className="overflow-hidden rounded-lg border border-slate-700">
             <div className="flex items-center gap-1 bg-slate-800/70 px-3 py-2">
-              {([['trades', '操作记录'], ['logs', 'AI日志']] as const).map(([k, label]) => (
+              {([['trades', '操作记录'], ['logs', 'AI日志'], ['close', '今日大盘收盘总结'], ['outlook', '明日大盘信号']] as const).map(([k, label]) => (
                 <button key={k} onClick={() => setTab(k)}
                   className={`rounded-md px-3 py-1 text-xs ${tab === k ? 'bg-blue-500 text-white' : 'text-slate-400 hover:text-slate-200'}`}>
                   {label}{k === 'trades' ? `（${account.trades.length}）` : k === 'logs' ? `（${account.logs.length}）` : ''}
@@ -400,6 +401,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                     {logOpen ? '收起' : '展开全部'} {logOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                   </button>
                 )}
+                {(tab === 'trades' || tab === 'logs') && (<>
                 <button onClick={() => clearRecords('today')} title="删除今天的全部操作记录与日志（不影响持仓与资金）"
                   className="flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-700/60 hover:text-slate-200">
                   <Eraser size={11} /> 清今天
@@ -408,9 +410,10 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                   className="flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1 text-[11px] text-slate-400 hover:bg-red-900/40 hover:text-red-300">
                   <Trash2 size={11} /> 清全部
                 </button>
+                </>)}
               </div>
             </div>
-            {tab === 'trades' ? (
+            {tab === 'trades' && (
               <div className="max-h-72 overflow-y-auto">
                 {account.trades.length === 0 ? (
                   <p className="px-3 py-4 text-center text-xs text-slate-500">暂无操作记录，启动AI后它将自动记录每一笔模拟买卖</p>
@@ -452,7 +455,8 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                   </table>
                 )}
               </div>
-            ) : (
+            )}
+            {tab === 'logs' && (
               <div className="max-h-72 overflow-y-auto px-3 py-2">
                 {(logOpen ? [...account.logs].reverse() : [...account.logs].reverse().slice(0, 30)).map((lg, i) => (
                   <div key={i} className="flex gap-2 border-b border-slate-700/40 py-1.5 text-xs last:border-0">
@@ -470,6 +474,8 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                 ))}
               </div>
             )}
+            {tab === 'close' && <MarketCloseSummary account={account} val={v} />}
+            {tab === 'outlook' && <NextDaySignals account={account} cfg={cfg} val={v} />}
           </div>
 
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
