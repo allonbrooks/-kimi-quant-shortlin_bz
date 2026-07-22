@@ -17,6 +17,7 @@ import type { StratAccount, StratVal, StratTrade, StratMarket, StratAiCfg } from
 import {
   STRATEGIES, loadStratCfg, saveStratCfg, effectiveParams, defaultParams,
 } from '../lib/strategies'
+import { scanFirstboard } from '../lib/firstboard'
 import type { StratCfg, StrategyParams, RiskLevel } from '../lib/strategies'
 import { inTradingSession, agentFmtTime } from '../lib/agent'
 import { fetchUlistQuotes } from '../lib/fundflow'
@@ -100,10 +101,24 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
     scanBusy.current = true
     setScanning(true)
     try {
-      // 报价：持仓 + 信号榜（买卖决策都需要最新价与昨收）
+      // 「低位潜伏首板」实时候选：仅在该策略启用且处于买入窗口时拉取（扫描器内部 60 秒缓存）
+      const now0 = new Date()
+      const enabledDefs = STRATEGIES
+        .filter(d => st.cfg.enabled.includes(d.id))
+        .map(d => ({ ...d, params: effectiveParams(st.cfg, d.id) }))
+      let fbList: import('../lib/firstboard').FbCandidate[] | undefined
+      const fbDef = st.running ? enabledDefs.find(d => d.kind === 'firstboard') : undefined
+      if (fbDef && inTradingSession(now0)) {
+        const hm = agentFmtTime(now0).slice(11, 16)
+        if (hm >= fbDef.buyWindow[0] && hm <= fbDef.buyWindow[1]) {
+          try { fbList = (await scanFirstboard(fbDef.params)).list } catch { fbList = [] }
+        }
+      }
+      // 报价：持仓 + 信号榜 + 首板候选（买卖决策都需要最新价与昨收）
       const codes = Array.from(new Set([
         ...st.account.positions.map(p => p.code),
         ...st.signals.map(s => s.code),
+        ...(fbList ?? []).map(c => c.code),
       ]))
       let q: Record<string, { price: number; prevClose?: number }> = {}
       if (codes.length) {
@@ -119,10 +134,8 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
       const now = new Date()
       if (st.running && st.account) {
         // 启用的策略 → 带上用户覆盖后的生效参数
-        const defs = STRATEGIES
-          .filter(d => st.cfg.enabled.includes(d.id))
-          .map(d => ({ ...d, params: effectiveParams(st.cfg, d.id) }))
-        const mkt: StratMarket = { signals: st.signals, prices: st.prices, quotes: { ...quotes, ...q } }
+        const defs = enabledDefs
+        const mkt: StratMarket = { signals: st.signals, prices: st.prices, quotes: { ...quotes, ...q }, firstboard: fbList }
         const { acc, events } = runStratScan(st.account, defs, mkt, now, st.aiCfg)
         persist(acc)
         for (const e of events) showToast(e.text, e.kind === 'buy' ? 'info' : 'success')
@@ -786,6 +799,40 @@ function StrategySettingsModal({ strategyId, cfg, onSave, onClose }: {
             <input className={inp} type="number" min={1} max={5} value={p.maxDailyBuys}
               onChange={e => setP({ ...p, maxDailyBuys: Math.min(5, Math.max(1, Math.floor(num(e.target.value, def.params.maxDailyBuys)))) })} /></div>
         </div>
+        {def.kind === 'firstboard' && (
+          <>
+            <p className="mt-3 text-xs font-medium text-slate-300">首板专属条件（低位 + 暗盘资金）</p>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="量比下限">量比下限</label>
+                <input className={inp} type="number" step={0.5} value={p.volRatioMin ?? 3}
+                  onChange={e => setP({ ...p, volRatioMin: num(e.target.value, 3) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="量比上限">量比上限</label>
+                <input className={inp} type="number" step={0.5} value={p.volRatioMax ?? 10}
+                  onChange={e => setP({ ...p, volRatioMax: num(e.target.value, 10) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="换手率下限（%）">换手率下限（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.turnoverMin ?? 2}
+                  onChange={e => setP({ ...p, turnoverMin: num(e.target.value, 2) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="换手率上限（%）">换手率上限（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.turnoverMax ?? 15}
+                  onChange={e => setP({ ...p, turnoverMax: num(e.target.value, 15) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="成交额下限（亿元）">成交额下限（亿）</label>
+                <input className={inp} type="number" step={0.5} value={p.amountMinYi ?? 2}
+                  onChange={e => setP({ ...p, amountMinYi: num(e.target.value, 2) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="成交额上限（亿元）">成交额上限（亿）</label>
+                <input className={inp} type="number" step={0.5} value={p.amountMaxYi ?? 20}
+                  onChange={e => setP({ ...p, amountMaxYi: num(e.target.value, 20) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="低位区间天数（近 N 日区间下半部）">低位区间天数</label>
+                <input className={inp} type="number" step={10} value={p.lowPosDays ?? 120}
+                  onChange={e => setP({ ...p, lowPosDays: num(e.target.value, 120) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="距区间低点涨幅上限（%）">距低点涨幅上限（%）</label>
+                <input className={inp} type="number" step={5} value={p.lowPosMaxRise ?? 30}
+                  onChange={e => setP({ ...p, lowPosMaxRise: num(e.target.value, 30) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="主力资金连续净流入天数（数据不可达时降级为仅当日为正）">主力连入天数</label>
+                <input className={inp} type="number" min={1} max={10} value={p.flowDays ?? 3}
+                  onChange={e => setP({ ...p, flowDays: Math.min(10, Math.max(1, Math.floor(num(e.target.value, 3)))) })} /></div>
+            </div>
+          </>
+        )}
         <p className="mt-1.5 text-[11px] text-slate-500">当日涨幅按实时报价较昨收计算；止盈/止损盘中随时生效，卖出窗口用于纪律性离场。</p>
 
         <div className="mt-4 flex justify-between gap-2">

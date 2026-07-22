@@ -1,6 +1,6 @@
 // AI · 量化超短线自动交易（模拟）面板
 // 嵌入主 App 的通栏板块，复用 App 的 showToast / 自定义弹窗 / 走势图弹窗机制
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bot, Play, Pause, Settings2, RotateCcw, PlusCircle, MinusCircle,
   ChevronDown, ChevronUp, ScanLine, X, Eraser, Trash2,
@@ -44,6 +44,9 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
   const [running, setRunning] = useState(() => loadAgentRunning(user))
   const [quotes, setQuotes] = useState<Record<string, { price: number; prevClose?: number }>>({})
   const [tab, setTab] = useState<'trades' | 'logs' | 'close' | 'outlook' | 'review'>('trades')
+  // tab 懒渲染 + 挂载后保持：切过的 tab 不再卸载，避免每次切换重建大列表/子面板导致卡顿
+  const [visited, setVisited] = useState<Record<string, boolean>>({ trades: true })
+  useEffect(() => { setVisited(v => (v[tab] ? v : { ...v, [tab]: true })) }, [tab])
   const [logOpen, setLogOpen] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [lastScan, setLastScan] = useState('')
@@ -55,6 +58,10 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
   const scanBusy = useRef(false) // 高频模式下用 ref 防重入（state 更新有延迟）
   const moversRef = useRef<{ time: number; movers: MoverRow[]; source: string }>({ time: 0, movers: [], source: '' })
   const lastScanLogRef = useRef(0) // 扫描日志稀疏化：无事件时 15 秒只留一条
+
+  // 大列表倒序结果缓存：避免每次渲染都复制+反转
+  const revTrades = useMemo(() => (account ? [...account.trades].reverse() : []), [account])
+  const revLogs = useMemo(() => (account ? [...account.logs].reverse() : []), [account])
 
   const persist = useCallback((a: AgentAccount | null) => {
     setAccount(a)
@@ -421,7 +428,8 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                 </>)}
               </div>
             </div>
-            {tab === 'trades' && (
+            {visited.trades && (
+              <div style={{ display: tab === 'trades' ? undefined : 'none' }}>
               <div className="max-h-72 overflow-y-auto">
                 {account.trades.length === 0 ? (
                   <p className="px-3 py-4 text-center text-xs text-slate-500">暂无操作记录，启动AI后它将自动记录每一笔模拟买卖</p>
@@ -438,7 +446,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                       </tr>
                     </thead>
                     <tbody>
-                      {[...account.trades].reverse().map((tr, i) => (
+                      {revTrades.map((tr, i) => (
                         <tr key={i} className="border-t border-slate-700/60">
                           <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-slate-400">{tr.time.slice(5, 16)}</td>
                           <td className="px-2 py-2">
@@ -463,10 +471,12 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                   </table>
                 )}
               </div>
+              </div>
             )}
-            {tab === 'logs' && (
+            {visited.logs && (
+              <div style={{ display: tab === 'logs' ? undefined : 'none' }}>
               <div className="max-h-72 overflow-y-auto px-3 py-2">
-                {(logOpen ? [...account.logs].reverse() : [...account.logs].reverse().slice(0, 30)).map((lg, i) => (
+                {(logOpen ? revLogs : revLogs.slice(0, 30)).map((lg, i) => (
                   <div key={i} className="flex gap-2 border-b border-slate-700/40 py-1.5 text-xs last:border-0">
                     <span className="shrink-0 font-mono text-[11px] text-slate-500">{lg.time.slice(5, 16)}</span>
                     <span className={`shrink-0 rounded px-1 text-[10px] leading-4 ${
@@ -481,10 +491,23 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                   </div>
                 ))}
               </div>
+              </div>
             )}
-            {tab === 'close' && <MarketCloseSummary account={account} val={v} />}
-            {tab === 'outlook' && <NextDaySignals account={account} cfg={cfg} val={v} />}
-            {tab === 'review' && <ReviewPanel user={user} account={account} val={v} cfg={cfg} />}
+            {visited.close && (
+              <div style={{ display: tab === 'close' ? undefined : 'none' }}>
+                <MarketCloseSummary account={account} val={v} />
+              </div>
+            )}
+            {visited.outlook && (
+              <div style={{ display: tab === 'outlook' ? undefined : 'none' }}>
+                <NextDaySignals account={account} cfg={cfg} val={v} />
+              </div>
+            )}
+            {visited.review && (
+              <div style={{ display: tab === 'review' ? undefined : 'none' }}>
+                <ReviewPanel user={user} account={account} val={v} cfg={cfg} />
+              </div>
+            )}
           </div>
 
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">

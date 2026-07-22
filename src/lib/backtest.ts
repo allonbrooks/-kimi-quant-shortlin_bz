@@ -6,6 +6,7 @@ import type { StrategyDef, StrategyParams } from './strategies';
 import { FEE_BUY, FEE_SELL } from './paper';
 import { buyFill, sellFill, DEFAULT_CFG } from './agent';
 import type { KRow } from './kline';
+import { limitPctOf } from './firstboard';
 
 // 与实盘模拟一致的成交成本模型（10bp 滑点 + 5bp/百万 冲击）
 const COST_CFG = { ...DEFAULT_CFG };
@@ -21,6 +22,7 @@ export const DEFAULT_VOL_RATIO: Record<string, number> = {
   pullback: 0,
   reversal: 0, // reversal 用缩量条件
   leader: 1.5,
+  firstboard: 3,
 };
 
 export function defaultBtParams(def: StrategyDef): BtParams {
@@ -87,6 +89,7 @@ function entryOk(
   closes: number[],
   i: number,
   p: BtParams,
+  code?: string,
 ): boolean {
   const r = rows[i];
   const prev = rows[i - 1];
@@ -127,6 +130,33 @@ function entryOk(
     case 'leader':
       // 全池口径在 runBacktest 中单独处理，这里只判断个股条件
       return volRatio >= p.volRatioMin;
+    case 'firstboard': {
+      // 低位潜伏首板（历史代理）：低位 + 近20日无涨停 + 放量；
+      // 暗盘资金（主力连续净流入）历史数据不可得，回测不强制该条件
+      const n = Math.max(20, Math.floor(p.lowPosDays ?? 120));
+      if (i < 21) return false;
+      const from = Math.max(0, i - n);
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let k = from; k < i; k++) {
+        hi = Math.max(hi, rows[k].close);
+        lo = Math.min(lo, rows[k].close);
+      }
+      if (!(hi > lo)) return false;
+      const posInRange = (r.close - lo) / (hi - lo);
+      if (posInRange > 0.5) return false;
+      const riseFromLow = lo > 0 ? ((r.close - lo) / lo) * 100 : Infinity;
+      if (riseFromLow > (p.lowPosMaxRise ?? 30)) return false;
+      // 近 20 日（不含当日）无涨停
+      const lim = limitPctOf(code ?? '');
+      for (let k = Math.max(1, i - 20); k < i; k++) {
+        const pv = rows[k - 1].close;
+        if (pv > 0 && ((rows[k].close - pv) / pv) * 100 >= lim) return false;
+      }
+      if (volRatio < (p.volRatioMin ?? 3) || volRatio > (p.volRatioMax ?? 10))
+        return false;
+      return true;
+    }
     default:
       return false;
   }
@@ -298,7 +328,7 @@ export function runBacktest(
         if (positions.some((p) => p.code === code)) continue;
         const rec = a.byDate.get(date);
         if (!rec || rec.idx < 1) continue;
-        if (!entryOk(def.id, a.rows, a.closes, rec.idx, params)) continue;
+        if (!entryOk(def.id, a.rows, a.closes, rec.idx, params, code)) continue;
         const prev = a.rows[rec.idx - 1];
         const chg =
           prev.close > 0 ? (rec.row.close - prev.close) / prev.close : 0;

@@ -144,6 +144,7 @@ export interface StratMarket {
   signals: LiveSignal[]
   prices: Record<string, Record<string, number>>          // live.prices: code -> date -> close
   quotes: Record<string, { price: number; prevClose?: number }>
+  firstboard?: import('./firstboard').FbCandidate[]       // 「低位潜伏首板」实时候选（StratPanel 预拉取）
 }
 
 export interface StratEvent { kind: 'buy' | 'sell'; text: string }
@@ -199,6 +200,8 @@ function kindGate(def: StrategyDef, p: StrategyParams, px: number, pct: number, 
     }
     case 'leader':
       return null // Top1 约束在 runStratScan 里统一处理
+    case 'firstboard':
+      return null // 量比/换手/成交额/低位/无涨停/主力资金等条件已在 scanFirstboard 实时筛选中全部应用
   }
 }
 
@@ -321,33 +324,47 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
     if (positions.length >= aiCfg.maxTotalPositions) continue
 
     // 候选评估（记录第一名未通过原因，用于空仓日志说明）
-    const passed: { sig: LiveSignal; px: number; pct: number }[] = []
+    const passed: { sig: { code: string; name: string; score: number }; px: number; pct: number }[] = []
     let bestReject = ''
-    for (const sig of mkt.signals) {
-      if (positions.some(p => p.code === sig.code)) continue
-      const q = mkt.quotes[sig.code]
-      const px = q?.price ?? 0
-      if (!px) continue
-      const pc = q?.prevClose ?? prevClose[sig.code]
-      if (!pc || pc <= 0) { if (!bestReject) bestReject = `${sig.name} 缺少昨收价，无法计算当日涨幅`; continue }
-      const pct = (px / pc - 1) * 100
-      if (sig.score < sp.minScore) { if (!bestReject) bestReject = `${sig.name} 信号分 ${sig.score} < 阈值 ${sp.minScore}`; continue }
-      if (pct < sp.pctMin || pct > sp.pctMax) { if (!bestReject) bestReject = `${sig.name} 当日涨幅 ${pct.toFixed(1)}% 不在区间 ${sp.pctMin}%~${sp.pctMax}%`; continue }
-      if (def.kind === 'leader' && top1 && sig.code !== top1.code) { if (!bestReject) bestReject = `${sig.name} 非信号分 Top1（当前 Top1：${top1.name}）`; continue }
-      const reject = kindGate(def, sp, px, pct, histCloses(mkt, sig.code, today))
-      if (reject) { if (!bestReject) bestReject = `${sig.name} ${reject}`; continue }
-      passed.push({ sig, px, pct })
+    if (def.kind === 'firstboard') {
+      // 「低位潜伏首板」：候选来自实时全市场筛选（量比/换手/成交额/低位/无涨停/主力资金已在扫描端把关）
+      const cands = mkt.firstboard ?? []
+      for (const c of cands) {
+        if (positions.some(p => p.code === c.code)) continue
+        const px = mkt.quotes[c.code]?.price ?? c.price
+        if (!(px > 0)) continue
+        if (c.score < sp.minScore) { if (!bestReject) bestReject = `${c.name} 评分 ${c.score} < 阈值 ${sp.minScore}`; continue }
+        passed.push({ sig: { code: c.code, name: c.name, score: c.score }, px, pct: c.pct })
+      }
+      if (!cands.length) bestReject = '首板实时扫描暂无全部条件达标的标的（量比/低位/无涨停/主力资金连入任一不满足，或数据源限流）'
+    } else {
+      for (const sig of mkt.signals) {
+        if (positions.some(p => p.code === sig.code)) continue
+        const q = mkt.quotes[sig.code]
+        const px = q?.price ?? 0
+        if (!px) continue
+        const pc = q?.prevClose ?? prevClose[sig.code]
+        if (!pc || pc <= 0) { if (!bestReject) bestReject = `${sig.name} 缺少昨收价，无法计算当日涨幅`; continue }
+        const pct = (px / pc - 1) * 100
+        if (sig.score < sp.minScore) { if (!bestReject) bestReject = `${sig.name} 信号分 ${sig.score} < 阈值 ${sp.minScore}`; continue }
+        if (pct < sp.pctMin || pct > sp.pctMax) { if (!bestReject) bestReject = `${sig.name} 当日涨幅 ${pct.toFixed(1)}% 不在区间 ${sp.pctMin}%~${sp.pctMax}%`; continue }
+        if (def.kind === 'leader' && top1 && sig.code !== top1.code) { if (!bestReject) bestReject = `${sig.name} 非信号分 Top1（当前 Top1：${top1.name}）`; continue }
+        const reject = kindGate(def, sp, px, pct, histCloses(mkt, sig.code, today))
+        if (reject) { if (!bestReject) bestReject = `${sig.name} ${reject}`; continue }
+        passed.push({ sig, px, pct })
+      }
     }
 
     if (!passed.length) {
       // 无合格标的坚决不开仓：每策略每日只记一条空仓原因日志
       if (emptyLogged[def.id] !== today) {
         emptyLogged[def.id] = today
+        const candCount = def.kind === 'firstboard' ? (mkt.firstboard?.length ?? 0) : mkt.signals.length
         logs.push({
           time: t, type: 'scan', strategy: def.name,
-          text: mkt.signals.length
-            ? `买入窗口 ${def.buyWindow[0]}-${def.buyWindow[1]} 内评估 ${mkt.signals.length} 只信号股，无满足条件的标的（${bestReject || '均不满足买入条件'}），今日空仓观望`
-            : '多因子信号数据尚未就绪，今日空仓观望',
+          text: candCount
+            ? `买入窗口 ${def.buyWindow[0]}-${def.buyWindow[1]} 内评估 ${candCount} 只候选，无满足条件的标的（${bestReject || '均不满足买入条件'}），今日空仓观望`
+            : (bestReject || '候选数据尚未就绪，今日空仓观望'),
         })
       }
       continue

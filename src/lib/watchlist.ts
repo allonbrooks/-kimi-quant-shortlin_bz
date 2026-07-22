@@ -122,6 +122,31 @@ export async function fetchTrends(code: string): Promise<{ time: string; price: 
   } catch { return [] }
 }
 
+export interface TrendDay { date: string; points: { time: string; price: number }[] }
+
+// 最近 N 个交易日分时（腾讯 day/query，通常返回最近 5 日）；数据源不可达时返回 []
+export async function fetchTrendsDays(code: string, maxDays = 5): Promise<TrendDay[]> {
+  const sec = secOf(code)
+  const varName = `fdays_${code}`
+  try {
+    const data = await loadVarRetry(`/appstock/app/day/query?code=${sec}&_var=${varName}`, varName)
+    const list: any[] = data?.data?.[sec]?.data?.data ?? []
+    const days: TrendDay[] = []
+    for (const item of list) {
+      if (!Array.isArray(item) || item.length < 2) continue
+      const ds = String(item[0])
+      const date = ds.includes('-') ? ds : `${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`
+      const arr: any[] = Array.isArray(item[1]) ? item[1] : []
+      const points = arr.map((t: any) => {
+        const parts = String(Array.isArray(t) ? t.join(' ') : t).split(' ')
+        return { time: `${parts[0].slice(0, 2)}:${parts[0].slice(2)}`, price: parseFloat(parts[1]) }
+      }).filter(x => x.time.length === 5 && !isNaN(x.price))
+      if (points.length) days.push({ date, points })
+    }
+    return days.slice(-maxDays).reverse()
+  } catch { return [] }
+}
+
 // 近60个交易日收盘价
 export async function fetchDailyKline(code: string, lmt = 60): Promise<{ time: string; price: number }[]> {
   const sec = secOf(code)

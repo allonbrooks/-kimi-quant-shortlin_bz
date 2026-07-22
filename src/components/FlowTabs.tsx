@@ -243,7 +243,10 @@ export function LhbPanel({ openChart }: { openChart: (code: string, name: string
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [seats, setSeats] = useState<Record<string, { buys: LhbSeat[]; sells: LhbSeat[] }>>({})
+  // 席位数据三态缓存（key 含日期）：loading / err(可重试) / data，避免请求失败后永远卡在「正在加载」
+  const [seatState, setSeatState] = useState<Record<string, {
+    loading?: boolean; err?: boolean; data?: { buys: LhbSeat[]; sells: LhbSeat[] }
+  }>>({})
 
   const load = useCallback(async (dt: string) => {
     setLoading(true); setErr(false); setExpanded(null)
@@ -254,14 +257,22 @@ export function LhbPanel({ openChart }: { openChart: (code: string, name: string
 
   useEffect(() => { load(date) }, [date, load])
 
-  const toggle = async (r: LhbRow) => {
+  const loadSeats = async (k: string, code: string, dt: string) => {
+    setSeatState(prev => ({ ...prev, [k]: { loading: true } }))
+    try {
+      const data = await fetchLhbSeats(code, dt, 5)
+      setSeatState(prev => ({ ...prev, [k]: { data } }))
+    } catch {
+      setSeatState(prev => ({ ...prev, [k]: { err: true } }))
+    }
+  }
+
+  const toggle = (r: LhbRow) => {
     const k = `${r.code}-${date}`
     if (expanded === k) { setExpanded(null); return }
     setExpanded(k)
-    if (!seats[k]) {
-      const s = await fetchLhbSeats(r.code, date, 5)
-      setSeats(prev => ({ ...prev, [k]: s }))
-    }
+    const st = seatState[k]
+    if (!st?.data && !st?.loading) void loadSeats(k, r.code, date)
   }
 
   return (
@@ -296,7 +307,7 @@ export function LhbPanel({ openChart }: { openChart: (code: string, name: string
             <tbody>
               {rows.map((r, i) => {
                 const k = `${r.code}-${date}`
-                const st = seats[k]
+                const st = seatState[k]
                 return (
                   <Fragment key={k}>
                     <tr onClick={() => toggle(r)}
@@ -318,14 +329,20 @@ export function LhbPanel({ openChart }: { openChart: (code: string, name: string
                     {expanded === k && (
                       <tr key={`${k}-x`} className="border-b border-slate-700/50 bg-slate-900/50">
                         <td colSpan={8} className="px-6 py-2">
-                          {!st ? (
+                          {!st || st.loading ? (
                             <p className="py-1 text-xs text-slate-500">正在加载席位…</p>
+                          ) : st.err || !st.data ? (
+                            <p className="py-1 text-xs text-red-400">
+                              席位数据加载失败（数据源可能限流）
+                              <button onClick={(e) => { e.stopPropagation(); void loadSeats(k, r.code, date) }}
+                                className="ml-2 rounded border border-slate-600 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700">重试</button>
+                            </p>
                           ) : (
                             <div className="grid gap-3 sm:grid-cols-2">
                               <div>
-                                <div className="mb-1 text-xs font-medium text-red-300">买入席位 Top{st.buys.length}</div>
-                                {st.buys.length === 0 && <p className="text-xs text-slate-500">无数据</p>}
-                                {st.buys.map((s, j) => (
+                                <div className="mb-1 text-xs font-medium text-red-300">买入席位 Top{st.data.buys.length}</div>
+                                {st.data.buys.length === 0 && <p className="text-xs text-slate-500">无数据</p>}
+                                {st.data.buys.map((s, j) => (
                                   <div key={j} className="flex items-center justify-between py-0.5 text-xs">
                                     <span className="mr-2 truncate text-slate-300" title={s.dept}>{s.dept}</span>
                                     <span className="shrink-0 text-red-400">{yiAbs(s.buy)}</span>
@@ -333,9 +350,9 @@ export function LhbPanel({ openChart }: { openChart: (code: string, name: string
                                 ))}
                               </div>
                               <div>
-                                <div className="mb-1 text-xs font-medium text-emerald-300">卖出席位 Top{st.sells.length}</div>
-                                {st.sells.length === 0 && <p className="text-xs text-slate-500">无数据</p>}
-                                {st.sells.map((s, j) => (
+                                <div className="mb-1 text-xs font-medium text-emerald-300">卖出席位 Top{st.data.sells.length}</div>
+                                {st.data.sells.length === 0 && <p className="text-xs text-slate-500">无数据</p>}
+                                {st.data.sells.map((s, j) => (
                                   <div key={j} className="flex items-center justify-between py-0.5 text-xs">
                                     <span className="mr-2 truncate text-slate-300" title={s.dept}>{s.dept}</span>
                                     <span className="shrink-0 text-emerald-400">{yiAbs(s.sell)}</span>

@@ -3,7 +3,7 @@
 // 买入条件只使用 live.ts 实际可用字段：信号分 score（z 分数合计）、live.prices 历史收盘价、
 // 实时报价（fetchUlistQuotes 的 price/prevClose 推导当日涨幅）
 export type RiskLevel = '低' | '中低' | '中' | '中高' | '高'
-export type StrategyKind = 'overnight' | 'breakout' | 'pullback' | 'reversal' | 'leader'
+export type StrategyKind = 'overnight' | 'breakout' | 'pullback' | 'reversal' | 'leader' | 'firstboard'
 
 export interface StrategyParams {
   minScore: number      // 买入信号分阈值（live 信号分为多因子 z 分数合计，Top15 榜，通常 0~4）
@@ -15,6 +15,16 @@ export interface StrategyParams {
   positionPct: number   // 单票资金占总资产比例 0-1
   maxPositions: number  // 该策略最大同时持仓数
   maxDailyBuys: number  // 该策略每日最多新开仓笔数
+  // —— 以下为「低位潜伏首板」专属可选参数（其他策略不使用）——
+  volRatioMin?: number  // 量比下限
+  volRatioMax?: number  // 量比上限
+  turnoverMin?: number  // 换手率下限 %
+  turnoverMax?: number  // 换手率上限 %
+  amountMinYi?: number  // 成交额下限（亿）
+  amountMaxYi?: number  // 成交额上限（亿）
+  lowPosDays?: number   // 低位判定区间（交易日，如 120）
+  lowPosMaxRise?: number // 距区间低点最大涨幅 %（低位约束）
+  flowDays?: number     // 主力资金连续净流入天数（暗盘吸筹代理）
 }
 
 export interface StrategyDef {
@@ -104,6 +114,26 @@ export const STRATEGIES: StrategyDef[] = [
       minScore: 2.0, pctMin: 2, pctMax: 9,
       takeProfit: 5.0, stopLoss: -1.5, maxHoldDays: 2,
       positionPct: 0.1, maxPositions: 1, maxDailyBuys: 1,
+    },
+  },
+  {
+    id: 'firstboard', kind: 'firstboard',
+    name: '低位潜伏首板',
+    desc: '盘中实时筛选「低位+底部吸筹」的首次启动标的：量比 3~10、涨幅 2%~10%、价格>4元、换手 2%~15%、成交额 2~20亿、涨速>0；现价处于近 120 日价格区间下半部且距区间低点涨幅 ≤30%（低位约束），近 20 日无涨停（排除连板/高位板）；主力资金近 3 日连续净流入且当日主力净流入为正（暗盘吸筹代理，东财主力流口径，数据缺失时该条件自动降级）。次日不能连板即走（冲高止盈 +4%），止损 -3%，最多持有 2 个交易日。',
+    risk: '高',
+    buyWindow: ['09:45', '14:30'],
+    sellWindow: ['09:35', '14:55'],
+    exitDays: 1,
+    lookback: 120,
+    params: {
+      minScore: 0, pctMin: 2, pctMax: 10,
+      takeProfit: 4.0, stopLoss: -3.0, maxHoldDays: 2,
+      positionPct: 0.12, maxPositions: 1, maxDailyBuys: 2,
+      volRatioMin: 3, volRatioMax: 10,
+      turnoverMin: 2, turnoverMax: 15,
+      amountMinYi: 2, amountMaxYi: 20,
+      lowPosDays: 120, lowPosMaxRise: 30,
+      flowDays: 3,
     },
   },
 ]

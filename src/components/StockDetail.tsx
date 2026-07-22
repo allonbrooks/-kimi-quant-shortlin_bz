@@ -4,11 +4,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { X, Star, Bell, ListPlus, RefreshCw } from 'lucide-react'
 import {
   ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
-  BarChart, LineChart,
+  BarChart, LineChart, Brush,
 } from 'recharts'
 import { fetchDailyKline, type KRow } from '../lib/kline'
-import { fetchTrends, fetchBatchQuotesEx } from '../lib/watchlist'
-import type { QuoteEx } from '../lib/watchlist'
+import { fetchTrends, fetchTrendsDays, fetchBatchQuotesEx } from '../lib/watchlist'
+import type { QuoteEx, TrendDay } from '../lib/watchlist'
 import { emJsonp, EM_UT, EM_UT_LEGACY } from '../lib/emapi'
 import type { FactorBreakdown } from '../lib/live'
 
@@ -72,29 +72,49 @@ interface Props {
   showToast: (msg: string, type?: 'info' | 'success') => void
 }
 
+// 日K区间快捷选择：天数映射（按区间懒加载并缓存）
+type RangeKey = '1m' | '3m' | '6m' | '1y' | 'all'
+const RANGE_DAYS: Record<RangeKey, number> = { '1m': 25, '3m': 65, '6m': 130, '1y': 260, all: 800 }
+const RANGE_TABS: [RangeKey, string][] = [['1m', '1月'], ['3m', '3月'], ['6m', '6月'], ['1y', '1年'], ['all', '全部']]
+const BRUSH_WIN = 90 // 默认显示末尾约 90 根
+
 export default function StockDetail({ code, name, factor, flow, onClose, onAddWatch, onOpenAlert, onOpenCond, showToast }: Props) {
   const [tab, setTab] = useState<'day' | 'min'>('day')
-  const [rows, setRows] = useState<KRow[]>([])
+  const [range, setRange] = useState<RangeKey>('6m')
+  const [cache, setCache] = useState<Partial<Record<RangeKey, KRow[]>>>({})
+  const [brushIdx, setBrushIdx] = useState<{ start: number; end: number } | null>(null)
   const [minData, setMinData] = useState<{ time: string; price: number }[]>([])
+  const [trendDays, setTrendDays] = useState<TrendDay[]>([])
+  const [trendDate, setTrendDate] = useState<string | null>(null)
   const [quote, setQuote] = useState<QuoteEx | null>(null)
   const [basics, setBasics] = useState<Basics | null>(null)
   const [loading, setLoading] = useState(true)
 
+  const rows = cache[range] ?? []
+
   const load = async () => {
     setLoading(true)
-    const [k, m, q, b] = await Promise.all([
-      fetchDailyKline(code, 120).catch(() => [] as KRow[]),
+    const needK = !cache[range]
+    const [k, m, q, b, td] = await Promise.all([
+      needK ? fetchDailyKline(code, RANGE_DAYS[range]).catch(() => [] as KRow[]) : Promise.resolve(cache[range]!),
       fetchTrends(code).catch(() => [] as { time: string; price: number }[]),
       fetchBatchQuotesEx([code]).then(r => r[code] ?? null).catch(() => null),
       fetchBasics(code).catch(() => null),
+      fetchTrendsDays(code, 5).catch(() => [] as TrendDay[]),
     ])
-    setRows(k); setMinData(m); setQuote(q); setBasics(b)
+    if (needK) setCache(c => ({ ...c, [range]: k }))
+    setMinData(m); setQuote(q); setBasics(b)
+    setTrendDays(td)
+    setTrendDate(d => (d && td.some(x => x.date === d) ? d : (td[0]?.date ?? null)))
     setLoading(false)
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load() }, [code])
+  useEffect(() => { setCache({}); setBrushIdx(null); setTrendDate(null); load() }, [code])
+  // 区间切换：懒加载该区间数据（已缓存则直接复用）
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!cache[range]) load() }, [range])
 
-  // 均线 + 图表数据（最近 90 根）
+  // 均线 + 图表数据（当前区间全量；窗口由 Brush 控制）
   const chartData = useMemo(() => {
     const ma = (i: number, n: number) => {
       if (i - n + 1 < 0) return null
@@ -108,8 +128,24 @@ export default function StockDetail({ code, name, factor, flow, onClose, onAddWa
       open: r.open, close: r.close, high: r.high, low: r.low,
       vol: r.vol,
       ma5: ma(i, 5), ma10: ma(i, 10), ma20: ma(i, 20),
-    })).slice(-90)
+    }))
   }, [rows])
+
+  // 数据/区间变化后把 Brush 窗口重置到末尾
+  useEffect(() => {
+    const len = chartData.length
+    setBrushIdx(len ? { start: Math.max(0, len - BRUSH_WIN), end: len - 1 } : null)
+  }, [chartData.length, range])
+
+  const visibleData = useMemo(() => {
+    if (!brushIdx) return chartData
+    return chartData.slice(brushIdx.start, brushIdx.end + 1)
+  }, [chartData, brushIdx])
+
+  // 分时：优先用多日分时的选中日期，数据源不可达时回退单日分时
+  const minPoints = trendDays.length && trendDate
+    ? (trendDays.find(d => d.date === trendDate)?.points ?? [])
+    : minData
 
   const last = rows[rows.length - 1]
   const pctNow = quote ? quote.pct : (last && rows.length >= 2 ? (last.close / rows[rows.length - 2].close - 1) * 100 : 0)
@@ -157,6 +193,26 @@ export default function StockDetail({ code, name, factor, flow, onClose, onAddWa
                 {label}
               </button>
             ))}
+            {tab === 'day' && (
+              <span className="ml-2 flex items-center gap-1">
+                {RANGE_TABS.map(([k, label]) => (
+                  <button key={k} onClick={() => setRange(k)}
+                    className={`rounded px-2 py-0.5 text-[11px] ${range === k ? 'bg-slate-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
+                    {label}
+                  </button>
+                ))}
+              </span>
+            )}
+            {tab === 'min' && trendDays.length > 1 && (
+              <span className="ml-2 flex items-center gap-1">
+                {trendDays.map(d => (
+                  <button key={d.date} onClick={() => setTrendDate(d.date)}
+                    className={`rounded px-2 py-0.5 text-[11px] ${trendDate === d.date ? 'bg-slate-600 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
+                    {d.date.slice(5)}
+                  </button>
+                ))}
+              </span>
+            )}
             {basics?.industry && <span className="ml-auto rounded bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300">{basics.industry}</span>}
           </div>
           {loading && !chartData.length ? (
@@ -166,7 +222,7 @@ export default function StockDetail({ code, name, factor, flow, onClose, onAddWa
               <>
                 <div className="h-60">
                   <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={chartData} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
+                    <ComposedChart data={visibleData} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
                       <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
                       <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#94a3b8' }} minTickGap={30} />
                       <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} domain={['auto', 'auto']} width={50}
@@ -187,7 +243,7 @@ export default function StockDetail({ code, name, factor, flow, onClose, onAddWa
                     </ComposedChart>
                   </ResponsiveContainer>
                 </div>
-                <div className="h-14">
+                <div className="h-16">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={chartData} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
                       <XAxis dataKey="date" hide />
@@ -200,17 +256,22 @@ export default function StockDetail({ code, name, factor, flow, onClose, onAddWa
                           return <rect x={x} y={y} width={Math.max(1, width - 1)} height={height}
                             fill={payload.close >= payload.open ? '#7f1d1d' : '#064e3b'} />
                         }} />
+                      <Brush dataKey="date" height={18} stroke="#475569" fill="#0f172a"
+                        startIndex={brushIdx?.start} endIndex={brushIdx?.end}
+                        onChange={(b: any) => {
+                          if (b?.startIndex != null) setBrushIdx({ start: b.startIndex, end: b.endIndex ?? chartData.length - 1 })
+                        }} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
-                <p className="text-[10px] text-slate-500">MA5 黄 / MA10 蓝 / MA20 紫 · 前复权日线，最近 90 根</p>
+                <p className="text-[10px] text-slate-500">MA5 黄 / MA10 蓝 / MA20 紫 · 前复权日线 · 拖动下方滑窗缩放区间（{RANGE_TABS.find(([k]) => k === range)?.[1]}，共 {chartData.length} 根）</p>
               </>
             ) : <p className="py-16 text-center text-sm text-slate-400">日K数据加载失败（数据源可能限流），可点右上角刷新重试</p>
           ) : (
-            minData.length ? (
+            minPoints.length ? (
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={minData}>
+                  <LineChart data={minPoints}>
                     <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
                     <XAxis dataKey="time" tick={{ fontSize: 10, fill: '#94a3b8' }} minTickGap={50} />
                     <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} domain={['auto', 'auto']} width={50}
