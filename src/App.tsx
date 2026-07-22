@@ -608,7 +608,8 @@ export default function App() {
             const v = valueAccount(account, live.prices)
             const curve = equityCurve(account, live.prices)
             const dayPnl = curve.length >= 2 ? curve[curve.length - 1].equity - curve[curve.length - 2].equity : 0
-            const days = Math.max(1, Math.round((Date.parse(live.asOf) - Date.parse(account.startDate)) / 86400000))
+            // 已运行天数：按自然日从今天算起（含起始日），而非信号数据日期 asOf
+            const days = Math.max(1, Math.floor((Date.now() - Date.parse(account.startDate)) / 86400000) + 1)
             return (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
