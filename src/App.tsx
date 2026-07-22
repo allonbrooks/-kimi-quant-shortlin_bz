@@ -46,6 +46,14 @@ const STRATS = [
 ] as const
 type StratKey = typeof STRATS[number]['key']
 const pct = (v: number) => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(1)}%`
+// 成交记录来源标签：手动（自选买入/手动卖出）vs 调仓（信号建仓/调仓产生）
+const tradeTag = (t: { action: string; detail: string }) => {
+  if (t.detail.startsWith('[自选]') || t.detail.includes('，回收'))
+    return <span title="手动操作产生" className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1 py-px text-[10px] text-amber-300">手动</span>
+  if (t.action === '买入' || t.action.includes('卖出'))
+    return <span title="按信号建仓/调仓产生" className="shrink-0 rounded border border-sky-500/40 bg-sky-500/10 px-1 py-px text-[10px] text-sky-300">调仓</span>
+  return null
+}
 const cacheKey = (st: string) => `live_signals_v1_${st}`
 const stratKey = (u: string | null) => `strategy_${u ?? 'guest'}`
 const loadStrat = (): StratKey0 => {
@@ -749,7 +757,8 @@ export default function App() {
                           className={`flex items-center gap-3 rounded px-2 py-1 text-xs ${row % 2 ? 'bg-slate-700/35' : 'bg-slate-800/10'} hover:bg-slate-700/50`}>
                           <span className="text-slate-500">{t.date}</span>
                           <span className={t.action === '买入' ? 'text-red-400' : t.action.includes('卖出') ? 'text-emerald-400' : 'text-slate-500'}>{t.action}</span>
-                          <span className="text-slate-300">{t.detail}</span>
+                          {tradeTag(t)}
+                          <span className="text-slate-300">{t.detail.replace('[自选] ', '')}</span>
                           {(t.action === '买入' || t.action.includes('卖出')) && (
                             <button onClick={() => handleUndoTrade(i)} title="撤销此笔交易，回滚资金与持仓"
                               className="ml-auto shrink-0 rounded border border-slate-600 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-amber-900/40 hover:text-amber-300">
