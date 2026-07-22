@@ -118,3 +118,9 @@ html, body {
   overflow-x: hidden;
   max-width: 100vw;
 }
+
+/* 账户净值曲线：蓝色光晕（配合 SVG 流光渐变使用） */
+.equity-chart .recharts-line-curve {
+  filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.85))
+          drop-shadow(0 0 14px rgba(56, 189, 248, 0.35));
+}

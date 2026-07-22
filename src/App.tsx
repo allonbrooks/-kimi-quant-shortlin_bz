@@ -683,18 +683,29 @@ export default function App() {
                 </div>
 
                 {curve.length > 1 && (
-                  <div className="rounded-lg bg-slate-800/80 p-3">
+                  <div className="equity-chart rounded-lg bg-slate-800/80 p-3">
                     <div className="mb-2 text-xs text-slate-400">账户净值（起步 ¥{account.initial.toLocaleString()}）</div>
                     <div className="h-48">
                       <ResponsiveContainer width="100%" height="100%">
                         <LineChart data={curve}>
+                          <defs>
+                            {/* 流光渐变：一段高亮光带从左向右循环流动 */}
+                            <linearGradient id="equityFlow" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="260" y2="0">
+                              <stop offset="0" stopColor="#38bdf8" stopOpacity="0.25" />
+                              <stop offset="0.5" stopColor="#e0f2fe" />
+                              <stop offset="1" stopColor="#38bdf8" stopOpacity="0.25" />
+                              <animateTransform attributeName="gradientTransform" type="translate"
+                                from="-260 0" to="1800 0" dur="3.2s" repeatCount="indefinite" />
+                            </linearGradient>
+                          </defs>
                           <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
                           <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#94a3b8' }} minTickGap={30} />
                           <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} domain={['auto', 'auto']} width={60} />
                           <Tooltip contentStyle={{ background: '#1e293b', border: '1px solid #475569', fontSize: 12 }}
                             formatter={(val: number) => [`¥${val.toLocaleString()}`, '总资产']} />
                           <ReferenceLine y={account.initial} stroke="#64748b" strokeDasharray="4 4" />
-                          <Line type="monotone" dataKey="equity" stroke="#38bdf8" dot={false} strokeWidth={2} />
+                          <Line type="monotone" dataKey="equity" stroke="url(#equityFlow)" dot={false}
+                            strokeWidth={2.5} isAnimationActive animationDuration={1800} animationEasing="ease-out" />
                         </LineChart>
                       </ResponsiveContainer>
                     </div>
