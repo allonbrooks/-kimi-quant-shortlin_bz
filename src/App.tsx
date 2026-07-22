@@ -743,9 +743,10 @@ export default function App() {
                 {account.trades.length > 0 && (
                   <details className="rounded-lg bg-slate-800/60 p-3 text-sm">
                     <summary className="cursor-pointer text-slate-400">成交记录（{account.trades.length} 笔）</summary>
-                    <div className="mt-2 space-y-1">
-                      {account.trades.map((t: any, i: number) => ({ t, i })).reverse().map(({ t, i }: any) => (
-                        <div key={i} className="flex items-center gap-3 text-xs">
+                    <div className="mt-2 space-y-0.5">
+                      {account.trades.map((t: any, i: number) => ({ t, i })).reverse().map(({ t, i }: any, row: number) => (
+                        <div key={i}
+                          className={`flex items-center gap-3 rounded px-2 py-1 text-xs ${row % 2 ? 'bg-slate-700/35' : 'bg-slate-800/10'} hover:bg-slate-700/50`}>
                           <span className="text-slate-500">{t.date}</span>
                           <span className={t.action === '买入' ? 'text-red-400' : t.action.includes('卖出') ? 'text-emerald-400' : 'text-slate-500'}>{t.action}</span>
                           <span className="text-slate-300">{t.detail}</span>
