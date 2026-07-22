@@ -12,6 +12,7 @@ import { fetchNews, type NewsItem } from './lib/news'
 import { currentUser, logout } from './lib/auth'
 import AuthScreen from './components/AuthScreen'
 import AgentPanel from './components/AgentPanel'
+import { inTradingSession } from './lib/agent'
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   BarChart, Bar, CartesianGrid, Legend, ReferenceLine,
@@ -207,6 +208,10 @@ export default function App() {
   }
   const handleAddManual = () => {
     if (!account || live.status !== 'done') return
+    if (!inTradingSession(new Date())) {
+      showToast('当前非交易时段，无法买入：A股交易时段为工作日 9:30–11:30、13:00–15:00（模拟盘与实盘同规则）')
+      return
+    }
     setDlgInput(''); setDlgInput2('100')
     setDlg({
       title: '新增自选持仓',
@@ -238,6 +243,10 @@ export default function App() {
 
   const handleSell = (code: string, name: string, pnlPct: number) => {
     if (!account || live.status !== 'done') return
+    if (!inTradingSession(new Date())) {
+      showToast('当前非交易时段，无法卖出：A股交易时段为工作日 9:30–11:30、13:00–15:00（模拟盘与实盘同规则）')
+      return
+    }
     const reason = pnlPct * 100 <= risk.stopLoss ? '止损卖出' : pnlPct * 100 >= risk.takeProfit ? '止盈卖出' : '卖出'
     setDlg({
       title: `${reason}确认`, danger: reason === '止损卖出',
