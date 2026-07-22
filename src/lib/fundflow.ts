@@ -1,4 +1,8 @@
 // 主力资金流向监控：东财实时资金流榜单（JSONP 跨域）
+// 东财 push2 接口必须带有效 ut 令牌，否则返回 "No data found for resource with given identifier"
+const EM_UT = 'fa5fd1943c7b386f172d6893dbfba10b'
+const EM_UT_LEGACY = 'b2884a393a59ad64002292a3e90d46a5'
+
 export interface FundFlowItem {
   code: string
   name: string
@@ -25,18 +29,25 @@ function jsonp(url: string, timeout = 12000): Promise<any> {
 
 // flow: 'in' 净流入榜 / 'out' 净流出榜
 export async function fetchFundFlow(flow: 'in' | 'out', count = 30): Promise<FundFlowItem[]> {
-  const url = 'https://push2.eastmoney.com/api/qt/clist/get'
+  const base = 'https://push2.eastmoney.com/api/qt/clist/get'
     + `?fid=f62&po=${flow === 'in' ? '1' : '0'}&pz=${count}&pn=1&np=1&fltt=2&invt=2`
     + '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23'
     + '&fields=f12,f14,f2,f3,f62,f184,f66,f72'
-  const res = await jsonp(url)
-  const diff = res?.data?.diff ?? []
-  return diff.map((it: any) => ({
-    code: it.f12, name: it.f14,
-    price: it.f2, pct: it.f3,
-    mainNet: it.f62, mainPct: it.f184,
-    superNet: it.f66, bigNet: it.f72,
-  }))
+  // 主令牌失败时回退旧令牌，提高可用性
+  for (const ut of [EM_UT, EM_UT_LEGACY]) {
+    try {
+      const res = await jsonp(`${base}&ut=${ut}`)
+      const diff = res?.data?.diff
+      if (!Array.isArray(diff) || !diff.length) continue
+      return diff.map((it: any) => ({
+        code: it.f12, name: it.f14,
+        price: it.f2, pct: it.f3,
+        mainNet: it.f62, mainPct: it.f184,
+        superNet: it.f66, bigNet: it.f72,
+      }))
+    } catch { /* 尝试下一个令牌 */ }
+  }
+  throw new Error('资金流数据加载失败')
 }
 
 export const yi = (v: number) => `${v >= 0 ? '+' : ''}${(v / 1e8).toFixed(2)}亿`
@@ -56,19 +67,24 @@ export interface MoverRow {
 
 // 涨幅异动榜：东财全市场扫描
 export async function fetchMovers(n = 100): Promise<MoverRow[]> {
-  const url = 'https://push2.eastmoney.com/api/qt/clist/get'
+  const base = 'https://push2.eastmoney.com/api/qt/clist/get'
     + `?fid=f3&po=1&pz=${n}&pn=1&np=1&fltt=2&invt=2`
     + '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23'
     + '&fields=f12,f14,f2,f3,f8,f10,f62'
-  const res = await jsonp(url)
-  const diff = res?.data?.diff ?? []
-  if (!diff.length) throw new Error('empty')
-  return diff.map((it: any) => ({
-    code: String(it.f12), name: String(it.f14),
-    price: Number(it.f2) || 0, pct: Number(it.f3) || 0,
-    turnover: Number(it.f8) || 0, volumeRatio: Number(it.f10) || 0,
-    main: Number(it.f62) || 0,
-  }))
+  for (const ut of [EM_UT, EM_UT_LEGACY]) {
+    try {
+      const res = await jsonp(`${base}&ut=${ut}`)
+      const diff = res?.data?.diff
+      if (!Array.isArray(diff) || !diff.length) continue
+      return diff.map((it: any) => ({
+        code: String(it.f12), name: String(it.f14),
+        price: Number(it.f2) || 0, pct: Number(it.f3) || 0,
+        turnover: Number(it.f8) || 0, volumeRatio: Number(it.f10) || 0,
+        main: Number(it.f62) || 0,
+      }))
+    } catch { /* 尝试下一个令牌 */ }
+  }
+  throw new Error('empty')
 }
 
 // 腾讯行情兜底的异动扫描（东财不可用时，用沪深300池批量报价计算）
@@ -130,7 +146,7 @@ export async function fetchUlistQuotes(codes: string[]): Promise<Record<string, 
   const secids = codes.map(c => `${c.startsWith('6') ? '1' : '0'}.${c}`).join(',')
   try {
     const res = await jsonp(
-      'https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&fields=f12,f2,f18&secids=' + secids)
+      `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&fields=f12,f2,f18&ut=${EM_UT}&secids=` + secids)
     const list = res?.data?.diff
     if (!Array.isArray(list)) throw new Error('empty')
     const out: Record<string, { price: number; prevClose?: number }> = {}

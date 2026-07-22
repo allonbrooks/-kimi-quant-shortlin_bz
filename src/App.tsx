@@ -782,6 +782,11 @@ export default function App() {
           </div>
           {flow.loading && flow.in.length === 0 ? (
             <p className="text-sm text-slate-400">正在拉取资金流数据…</p>
+          ) : (flowTab === 'in' ? flow.in : flow.out).length === 0 ? (
+            <p className="text-sm text-slate-400">
+              暂未获取到资金流数据（数据源可能限流），
+              <button onClick={loadFlow} className="ml-1 rounded bg-violet-500/30 px-2 py-0.5 text-xs text-violet-200 hover:bg-violet-500/50">点击重试</button>
+            </p>
           ) : (
             <div className="max-h-[480px] overflow-auto rounded-lg bg-slate-800/80">
               <table className="w-full text-sm">
