@@ -9,10 +9,40 @@ import type { LiveSignal } from './live'
 import type { StrategyDef, StrategyParams } from './strategies'
 import { STRATEGY_MAP } from './strategies'
 
-// 成本模型沿用 AI 量化超短线的默认滑点/冲击参数
-const COST_CFG = { ...DEFAULT_CFG }
+// 成本模型默认值（可被 AI 参数设置覆盖）
+const BASE_COST_CFG = { ...DEFAULT_CFG }
 
-export const TOTAL_MAX_POSITIONS = 8 // 全部策略合计持仓上限
+// —— 模块级 AI 参数（localStorage：strat_ai_cfg_v1_{user}，按登录用户隔离）——
+export interface StratAiCfg {
+  scanIntervalSec: number     // 评估频率（秒）5-300
+  respectT1: boolean          // 遵守 A股 T+1（当日买入次日才可卖）
+  maxTotalPositions: number   // 全部策略合计持仓上限
+  maxPositionPct: number      // 单票最大仓位占比上限 %（钳制策略级单票占比）
+  maxDailyBuys: number        // 单日全局最大新开仓笔数（所有策略合计）
+  dayLossCircuitPct: number   // 日内亏损熔断：当日（实现+浮动）亏损达本金 X% 当日停止新开仓（0=关闭）
+  drawdownPausePct: number    // 账户回撤暂停：净值自高点回撤 X% 暂停所有开仓、仅允许平仓（0=关闭）
+  slippageBps: number         // 滑点（基点，双边各计）
+  impactBpsPerMillion: number // 冲击成本（基点 / 每百万元成交额）
+  forceCloseHm: string        // 超期持仓尾盘强制平仓时间 'HH:MM'
+}
+
+export const DEFAULT_STRAT_AI_CFG: StratAiCfg = {
+  scanIntervalSec: 5, respectT1: true,
+  maxTotalPositions: 8, maxPositionPct: 40, maxDailyBuys: 6,
+  dayLossCircuitPct: 3, drawdownPausePct: 8,
+  slippageBps: 10, impactBpsPerMillion: 5,
+  forceCloseHm: '14:45',
+}
+
+const aiCfgKey = (user: string) => `strat_ai_cfg_v1_${user}`
+
+export function loadStratAiCfg(user: string): StratAiCfg {
+  try { return { ...DEFAULT_STRAT_AI_CFG, ...JSON.parse(localStorage.getItem(aiCfgKey(user)) ?? '{}') } }
+  catch { return { ...DEFAULT_STRAT_AI_CFG } }
+}
+export function saveStratAiCfg(user: string, c: StratAiCfg) {
+  localStorage.setItem(aiCfgKey(user), JSON.stringify(c))
+}
 
 export interface StratPosition {
   code: string
@@ -59,7 +89,8 @@ export interface StratAccount {
   logs: StratLog[]
   prevClose: Record<string, number>
   dailyBuys: Record<string, { date: string; count: number }>  // 每策略当日开仓计数
-  emptyLogged: Record<string, string>                          // 每策略「空仓观望」日志当日去重
+  emptyLogged: Record<string, string>                          // 「空仓观望/熔断/回撤暂停」日志当日去重
+  peakEquity?: number                                          // 净值高点（用于账户回撤暂停）
 }
 
 const accKey = (user: string) => `strat_account_v1_${user}`
@@ -93,7 +124,7 @@ export function openStratAccount(initial: number, now: Date): StratAccount {
   return {
     startTime: t, initial, cash: initial, positions: [], trades: [],
     logs: [{ time: t, type: 'info', text: `策略短线账户创建，初始模拟资金 ¥${initial.toLocaleString()}。勾选策略并启动AI后开始自动交易……` }],
-    prevClose: {}, dailyBuys: {}, emptyLogged: {},
+    prevClose: {}, dailyBuys: {}, emptyLogged: {}, peakEquity: initial,
   }
 }
 
@@ -172,16 +203,20 @@ function kindGate(def: StrategyDef, p: StrategyParams, px: number, pct: number, 
 }
 
 // —— 一轮评估：先卖出（止损/止盈/窗口离场/强平），再按策略窗口买入 ——
-export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratMarket, now: Date)
+export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratMarket, now: Date,
+  aiCfg: StratAiCfg = DEFAULT_STRAT_AI_CFG)
   : { acc: StratAccount; events: StratEvent[] } {
   const t = agentFmtTime(now)
   const today = dateStr(now)
   const hm = hmStr(now)
   const events: StratEvent[] = []
   if (!inTradingSession(now)) return { acc, events }
+  // 成本模型：AI 参数设置里的滑点/冲击覆盖默认值
+  const costCfg = { ...BASE_COST_CFG, slippageBps: aiCfg.slippageBps, impactBpsPerMillion: aiCfg.impactBpsPerMillion }
   let { cash, positions, trades, logs, prevClose, dailyBuys, emptyLogged } = acc
   positions = positions.map(p => ({ ...p })); trades = [...trades]; logs = [...logs]
   prevClose = { ...prevClose }; dailyBuys = { ...dailyBuys }; emptyLogged = { ...emptyLogged }
+  let peakEquity = acc.peakEquity ?? acc.initial
 
   for (const [c, q] of Object.entries(mkt.quotes)) {
     if (q.prevClose && q.prevClose > 0) prevClose[c] = q.prevClose
@@ -205,18 +240,18 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
       else if (pnlPct * 100 >= sp.takeProfit) reason = `止盈：收益 +${(pnlPct * 100).toFixed(1)}% 达到止盈线 +${sp.takeProfit}%`
       else if (holdDays >= def!.exitDays && inWindow(hm, def!.sellWindow))
         reason = `纪律离场：持有 ${holdDays} 日达到策略设定的 ${def!.exitDays} 日，在卖出窗口 ${def!.sellWindow[0]}-${def!.sellWindow[1]} 内离场`
-      else if (holdDays >= sp.maxHoldDays && hm >= '14:45')
-        reason = `强制平仓：持有 ${holdDays} 日达到最长持有 ${sp.maxHoldDays} 日上限，尾盘前离场`
+      else if (holdDays >= sp.maxHoldDays && hm >= aiCfg.forceCloseHm)
+        reason = `强制平仓：持有 ${holdDays} 日达到最长持有 ${sp.maxHoldDays} 日上限，${aiCfg.forceCloseHm} 尾盘前离场`
     }
     if (!reason) { kept.push(p); continue }
-    // T+1：当日买入锁仓不可卖
-    const locked = Math.min(Math.max(p.todayBought, 0), p.shares)
+    // T+1：当日买入锁仓不可卖（AI 参数设置里可关闭）
+    const locked = aiCfg.respectT1 ? Math.min(Math.max(p.todayBought, 0), p.shares) : 0
     const qty = Math.floor((p.shares - locked) / 100) * 100
     if (qty < 100) {
       logs.push({ time: t, type: 'risk', strategy: p.strategyName, text: `${p.name} 触发「${reason}」，但当日买入的 ${locked} 股受 T+1 锁仓，可卖数量不足 100 股，明日优先处理` })
       kept.push(p); continue
     }
-    const fill = +sellFill(px, qty * px, COST_CFG).toFixed(3)
+    const fill = +sellFill(px, qty * px, costCfg).toFixed(3)
     const proceeds = +(qty * fill * (1 - FEE_SELL)).toFixed(2)
     const pnl = +(qty * (fill - p.cost) - qty * fill * FEE_SELL).toFixed(2)
     cash = +(cash + proceeds).toFixed(2)
@@ -236,6 +271,45 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
 
   // —— 2) 买入检查：每个启用策略只在自己的买入窗口内选股开仓 ——
   const equity = cash + positions.reduce((s, p) => s + p.shares * (mkt.quotes[p.code]?.price ?? p.cost), 0)
+
+  // 净值高点跟踪（用于账户回撤暂停）
+  if (equity > peakEquity) peakEquity = +equity.toFixed(2)
+
+  // —— 全局风控闸门（只拦开仓，不拦平仓；触发原因写入日志，每日去重）——
+  // a) 日内亏损熔断：当日（已实现卖出 + 持仓浮动较昨收）亏损达本金 X%
+  const todayRealized = trades.filter(x => x.action === '卖出' && x.pnl != null && x.time.slice(0, 10) === today)
+    .reduce((s, x) => s + (x.pnl ?? 0), 0)
+  const dayFloat = positions.reduce((s, p) => {
+    const px = mkt.quotes[p.code]?.price ?? p.cost
+    const pc = mkt.quotes[p.code]?.prevClose ?? prevClose[p.code] ?? p.cost
+    return s + p.shares * (px - pc)
+  }, 0)
+  const dayPnlNow = todayRealized + dayFloat
+  const circuitOn = aiCfg.dayLossCircuitPct > 0 && acc.initial > 0
+    && dayPnlNow <= -acc.initial * aiCfg.dayLossCircuitPct / 100
+  if (circuitOn && emptyLogged.__circuit__ !== today) {
+    emptyLogged.__circuit__ = today
+    logs.push({
+      time: t, type: 'risk',
+      text: `日内亏损熔断：今日盈亏 ${dayPnlNow >= 0 ? '+' : ''}¥${dayPnlNow.toFixed(2)} 已达本金 ${aiCfg.dayLossCircuitPct}% 的熔断线（-¥${(acc.initial * aiCfg.dayLossCircuitPct / 100).toFixed(0)}），当日停止所有新开仓，仅保留平仓与风控卖出`,
+    })
+  }
+  // b) 账户回撤暂停：净值自历史高点回撤 X%
+  const drawdown = peakEquity > 0 ? 1 - equity / peakEquity : 0
+  const ddPauseOn = aiCfg.drawdownPausePct > 0 && drawdown * 100 >= aiCfg.drawdownPausePct
+  if (ddPauseOn && emptyLogged.__drawdown__ !== today) {
+    emptyLogged.__drawdown__ = today
+    logs.push({
+      time: t, type: 'risk',
+      text: `账户回撤暂停：净值 ¥${equity.toFixed(0)} 自高点 ¥${peakEquity.toFixed(0)} 回撤 ${(drawdown * 100).toFixed(1)}%，达到 ${aiCfg.drawdownPausePct}% 暂停线，所有策略暂停开仓（仅允许平仓），待净值回升后自动恢复`,
+    })
+  }
+  const riskBlocked = circuitOn || ddPauseOn
+
+  // c) 单日全局新开仓笔数（按当日成交记录里的买入笔数 + 本轮已开仓计）
+  const todayBuyCount = trades.filter(x => x.action === '买入' && x.time.slice(0, 10) === today).length
+  let boughtThisScan = 0
+
   const top1 = mkt.signals[0] // signals 已按信号分降序
   for (const def of defs) {
     const sp = def.params
@@ -243,9 +317,18 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
     const db = dailyBuys[def.id]?.date === today ? dailyBuys[def.id] : { date: today, count: 0 }
     dailyBuys[def.id] = db
     const stratPos = positions.filter(p => p.strategyId === def.id)
+    if (riskBlocked) continue            // 熔断/回撤暂停：所有策略不开仓（日志已在上方输出）
+    if (todayBuyCount + boughtThisScan >= aiCfg.maxDailyBuys) {
+      // 全局日开仓上限：每日只记一条日志
+      if (emptyLogged.__buycap__ !== today) {
+        emptyLogged.__buycap__ = today
+        logs.push({ time: t, type: 'risk', text: `单日全局新开仓上限 ${aiCfg.maxDailyBuys} 笔已用完，今日不再开仓（可在 AI 参数设置中调整）` })
+      }
+      continue
+    }
     if (db.count >= sp.maxDailyBuys) continue
     if (stratPos.length >= sp.maxPositions) continue
-    if (positions.length >= TOTAL_MAX_POSITIONS) continue
+    if (positions.length >= aiCfg.maxTotalPositions) continue
 
     // 候选评估（记录第一名未通过原因，用于空仓日志说明）
     const passed: { sig: LiveSignal; px: number; pct: number }[] = []
@@ -280,16 +363,20 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
       continue
     }
 
-    const quota = Math.min(sp.maxDailyBuys - db.count, sp.maxPositions - stratPos.length, TOTAL_MAX_POSITIONS - positions.length)
+    const quota = Math.min(sp.maxDailyBuys - db.count, sp.maxPositions - stratPos.length,
+      aiCfg.maxTotalPositions - positions.length, aiCfg.maxDailyBuys - todayBuyCount - boughtThisScan)
+    if (quota <= 0) continue
+    // 单票仓位：策略级占比 ≤ 全局单票最大占比上限
+    const effPositionPct = Math.min(sp.positionPct, aiCfg.maxPositionPct / 100)
     for (const c of passed.slice(0, quota)) {
-      const budget = Math.min(equity * sp.positionPct, cash)
-      const unitCost = c.px * (1 + FEE_BUY + slipBps(budget, COST_CFG) / 1e4)
+      const budget = Math.min(equity * effPositionPct, cash)
+      const unitCost = c.px * (1 + FEE_BUY + slipBps(budget, costCfg) / 1e4)
       const shares = Math.floor(budget / (unitCost * 100)) * 100
       if (shares < 100) {
         logs.push({ time: t, type: 'info', strategy: def.name, text: `${c.sig.name} 条件达标，但可用资金不足买入 100 股，放弃` })
         continue
       }
-      const fill = +buyFill(c.px, shares * c.px, COST_CFG).toFixed(3)
+      const fill = +buyFill(c.px, shares * c.px, costCfg).toFixed(3)
       const cost = +(fill * (1 + FEE_BUY)).toFixed(3)
       cash = +(cash - shares * cost).toFixed(2)
       positions.push({
@@ -306,10 +393,11 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
       const txt = `买入 ${c.sig.name} ${shares}股 @ ¥${fill.toFixed(2)}（${reason}）`
       logs.push({ time: t, type: 'buy', strategy: def.name, text: txt })
       events.push({ kind: 'buy', text: `[${def.name}] ${txt}` })
+      boughtThisScan++
     }
   }
 
-  return { acc: { ...acc, cash, positions, trades, logs, prevClose, dailyBuys, emptyLogged }, events }
+  return { acc: { ...acc, cash, positions, trades, logs, prevClose, dailyBuys, emptyLogged, peakEquity }, events }
 }
 
 // —— 账户估值与统计 ——
@@ -338,7 +426,7 @@ export interface StratVal {
 }
 
 export function valueStrat(acc: StratAccount,
-  quotes: Record<string, { price: number; prevClose?: number }>, now: Date): StratVal {
+  quotes: Record<string, { price: number; prevClose?: number }>, now: Date, respectT1 = true): StratVal {
   const today = dateStr(now)
   const holdings: StratHoldingVal[] = acc.positions.map(p => {
     const price = quotes[p.code]?.price ?? p.cost
@@ -350,7 +438,7 @@ export function valueStrat(acc: StratAccount,
       pnlPct: p.cost > 0 ? price / p.cost - 1 : 0,
       dayPnl: +(p.shares * (price - pc)).toFixed(2),
       holdDays: daysBetween(p.buyDate, today),
-      sellable: p.shares - Math.min(Math.max(p.buyDate === today ? p.todayBought : 0, 0), p.shares) > 0,
+      sellable: !respectT1 || p.shares - Math.min(Math.max(p.buyDate === today ? p.todayBought : 0, 0), p.shares) > 0,
     }
   })
   const sells = acc.trades.filter(x => x.action === '卖出' && x.pnl != null)

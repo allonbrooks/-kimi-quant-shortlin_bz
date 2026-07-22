@@ -9,9 +9,10 @@ import {
 import {
   loadStratAccount, saveStratAccount, resetStratAccount,
   loadStratRunning, saveStratRunning, openStratAccount, adjustStratCash,
-  runStratScan, valueStrat, TOTAL_MAX_POSITIONS,
+  runStratScan, valueStrat,
+  loadStratAiCfg, saveStratAiCfg, DEFAULT_STRAT_AI_CFG,
 } from '../lib/stratEngine'
-import type { StratAccount, StratVal, StratTrade, StratMarket } from '../lib/stratEngine'
+import type { StratAccount, StratVal, StratTrade, StratMarket, StratAiCfg } from '../lib/stratEngine'
 import {
   STRATEGIES, loadStratCfg, saveStratCfg, effectiveParams, defaultParams,
 } from '../lib/strategies'
@@ -24,8 +25,7 @@ import type { LiveData, LiveSignal } from '../lib/live'
 const money = (v: number) => `¥${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const pct = (v: number) => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)}%`
 const pnlCls = (v: number) => v >= 0 ? 'text-red-400' : 'text-emerald-400'
-
-const SCAN_MS = 5000 // 评估频率（行情源约 3 秒刷新一次）
+const fmtInterval = (sec: number) => sec >= 60 ? `每 ${sec % 60 === 0 ? sec / 60 : (sec / 60).toFixed(1)} 分钟` : `每 ${sec} 秒`
 
 // 风险等级色标：低=绿、中低=青、中=琥珀、中高=橙、高=红
 const RISK_CLS: Record<RiskLevel, string> = {
@@ -63,6 +63,7 @@ interface Props {
 export default function StratPanel({ user, openChart, showToast, setDlg, setDlgInput, signals, prices, hasPrices }: Props) {
   const [account, setAccount] = useState<StratAccount | null>(() => loadStratAccount(user))
   const [cfg, setCfg] = useState<StratCfg>(() => loadStratCfg(user))
+  const [aiCfg, setAiCfg] = useState<StratAiCfg>(() => loadStratAiCfg(user))
   const [running, setRunning] = useState(() => loadStratRunning(user))
   const [quotes, setQuotes] = useState<Record<string, { price: number; prevClose?: number }>>({})
   const [tab, setTab] = useState<'trades' | 'logs'>('trades')
@@ -71,9 +72,10 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
   const [lastScan, setLastScan] = useState('')
   const [capitalInput, setCapitalInput] = useState('100000')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
+  const [showAiSettings, setShowAiSettings] = useState(false)
   const [statDetail, setStatDetail] = useState<null | 'pnl' | 'dayPnl' | 'trades'>(null)
-  const stateRef = useRef({ account, cfg, running, signals, prices })
-  stateRef.current = { account, cfg, running, signals, prices }
+  const stateRef = useRef({ account, cfg, aiCfg, running, signals, prices })
+  stateRef.current = { account, cfg, aiCfg, running, signals, prices }
   const scanBusy = useRef(false)
 
   const persist = useCallback((a: StratAccount | null) => {
@@ -115,7 +117,7 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
           .filter(d => st.cfg.enabled.includes(d.id))
           .map(d => ({ ...d, params: effectiveParams(st.cfg, d.id) }))
         const mkt: StratMarket = { signals: st.signals, prices: st.prices, quotes: { ...quotes, ...q } }
-        const { acc, events } = runStratScan(st.account, defs, mkt, now)
+        const { acc, events } = runStratScan(st.account, defs, mkt, now, st.aiCfg)
         persist(acc)
         for (const e of events) showToast(e.text, e.kind === 'buy' ? 'info' : 'success')
         if (manual && !events.length) {
@@ -129,14 +131,15 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persist, showToast])
 
-  // 自动评估：页面打开且已启动时才跑（非交易时段引擎内部直接跳过）
+  // 自动评估：页面打开且已启动时才跑（非交易时段引擎内部直接跳过），频率由 AI 参数设置决定
   useEffect(() => {
     if (!account || !running) return
     scan()
-    const t = setInterval(() => scan(), SCAN_MS)
+    const ms = Math.min(300, Math.max(5, aiCfg.scanIntervalSec)) * 1000
+    const t = setInterval(() => scan(), ms)
     return () => clearInterval(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account == null, running])
+  }, [account == null, running, aiCfg.scanIntervalSec])
 
   const toggleRunning = () => {
     const next = !running
@@ -213,7 +216,7 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
     })
   }
 
-  const v = account ? valueStrat(account, quotes, new Date()) : null
+  const v = account ? valueStrat(account, quotes, new Date(), aiCfg.respectT1) : null
 
   return (
     <div>
@@ -232,7 +235,7 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             {lastScan && <span>最近评估 {lastScan}</span>}
             {running
-              ? <span className="text-blue-300">每 {SCAN_MS / 1000} 秒按策略窗口自动评估</span>
+              ? <span className="text-blue-300">{fmtInterval(aiCfg.scanIntervalSec)}按策略窗口自动评估</span>
               : <span>已停止：不自动评估，可点「立即评估」手动刷新行情</span>}
           </div>
         )}
@@ -273,6 +276,10 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
             <button onClick={() => scan(true)} disabled={scanning}
               className="flex items-center gap-1.5 rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-300 hover:bg-slate-700/60 disabled:opacity-50">
               <ScanLine size={14} className={scanning ? 'animate-spin' : ''} /> 立即评估
+            </button>
+            <button onClick={() => setShowAiSettings(true)} title="评估频率、全局仓位与风控、交易执行成本、强平规则"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-300 hover:bg-slate-700/60">
+              <Settings2 size={14} /> 参数设置
             </button>
             <div className="flex items-center gap-1.5">
               <button onClick={() => openCashDlg('in')}
@@ -372,7 +379,7 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
           <div className="mb-3 overflow-hidden rounded-lg border border-slate-700">
             <div className="flex items-center justify-between bg-slate-800/70 px-3 py-2">
               <span className="text-xs font-medium text-slate-300">
-                策略持仓（{v?.holdings.length ?? 0}/{TOTAL_MAX_POSITIONS}）
+                策略持仓（{v?.holdings.length ?? 0}/{aiCfg.maxTotalPositions}）
               </span>
               <span className="text-[11px] text-slate-500">点击行可查看该股走势图</span>
             </div>
@@ -515,13 +522,19 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
 
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
             从策略库勾选策略后启动AI：每个策略只在自己的买入/卖出时间窗口内，用页面多因子信号（信号分、当日涨幅、历史均线/新高/连阴，由实时报价与日线历史计算）自动选股开平仓；
-            没有满足条件的标的坚决不开仓，并在策略日志写明原因；止损/止盈盘中随时生效，T+1 锁仓（当日买入次日才可卖），单策略每日开仓笔数与总持仓 {TOTAL_MAX_POSITIONS} 只均有上限。
+            没有满足条件的标的坚决不开仓，并在策略日志写明原因；止损/止盈盘中随时生效。评估频率（当前 {fmtInterval(aiCfg.scanIntervalSec)}）、T+1 锁仓（当前{aiCfg.respectT1 ? '开启' : '关闭'}）、
+            总持仓上限（当前 {aiCfg.maxTotalPositions} 只）、单票最大仓位、单日全局开仓上限、日内亏损熔断与账户回撤暂停、滑点与冲击成本、尾盘强平时间（当前 {aiCfg.forceCloseHm}）均可在「参数设置」中调整；
+            触发熔断/回撤暂停时所有策略只平仓不开仓，并在策略日志输出原因。
             成交价已计入滑点与冲击成本及佣金万 2.5、卖出印花税 0.05%。成交与日志保存在浏览器本地（localStorage，按账号隔离）：记录≤500 条、日志≤300 条自动截断。
             自动交易严格限定在 A股交易时段（工作日 9:30–11:30、13:00–15:00）。全部使用虚拟资金，仅为量化研究模拟，不构成投资建议。
           </p>
         </>
       )}
 
+      {showAiSettings && (
+        <AiSettingsModal cfg={aiCfg} onClose={() => setShowAiSettings(false)}
+          onSave={(c) => { setAiCfg(c); saveStratAiCfg(user, c); setShowAiSettings(false); showToast('AI参数已保存，下一轮评估生效', 'success') }} />
+      )}
       {settingsFor && (
         <StrategySettingsModal
           strategyId={settingsFor}
@@ -537,6 +550,131 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
       {statDetail && account && v && (
         <StatDetailModal kind={statDetail} account={account} v={v} onClose={() => setStatDetail(null)} />
       )}
+    </div>
+  )
+}
+
+// —— 模块级 AI 参数设置弹窗（与现有「AI参数设置」弹窗同风格：分组、蓝底保存、恢复默认）——
+// 与「每个策略的参数编辑」互补：这里管运行方式、全局仓位与风控、交易执行成本与强平规则
+function AiSettingsModal({ cfg, onSave, onClose }: {
+  cfg: StratAiCfg
+  onSave: (c: StratAiCfg) => void
+  onClose: () => void
+}) {
+  const [c, setC] = useState<StratAiCfg>({ ...cfg })
+  const num = (v: string, fb: number) => { const n = Number(v); return isNaN(n) ? fb : n }
+  const inp = 'w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-500'
+  const group = 'mb-3 rounded-lg border border-slate-700 bg-slate-900/60 p-3'
+  const groupTitle = 'mb-2 text-xs font-medium text-slate-200'
+  const modified = JSON.stringify(c) !== JSON.stringify(DEFAULT_STRAT_AI_CFG)
+  const hmOk = /^([01]\d|2[0-3]):[0-5]\d$/.test(c.forceCloseHm)
+  return (
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-xl border border-slate-600 bg-slate-800 p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="flex items-center gap-2 font-semibold text-slate-100">
+            <Settings2 size={16} className="text-blue-400" /> AI参数设置
+            <span className="rounded bg-blue-500/20 px-1.5 py-px text-[10px] text-blue-300">策略短线 · 全局</span>
+          </h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200"><X size={18} /></button>
+        </div>
+
+        {/* 运行 */}
+        <div className={group}>
+          <div className={groupTitle}>运行</div>
+          <label className="mb-1 block text-xs text-slate-400">
+            评估频率（秒，5-300）
+            <span className="ml-1 text-slate-500">— 每隔多久按策略窗口评估一次</span>
+          </label>
+          <input className={inp} type="number" min={5} max={300} step={1} value={c.scanIntervalSec}
+            onChange={e => setC({ ...c, scanIntervalSec: Math.min(300, Math.max(5, Math.floor(num(e.target.value, 5)))) })} />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {[{ l: '5秒', v: 5 }, { l: '10秒', v: 10 }, { l: '30秒', v: 30 }, { l: '1分钟', v: 60 }, { l: '5分钟', v: 300 }].map(p => (
+              <button key={p.v} type="button" onClick={() => setC({ ...c, scanIntervalSec: p.v })}
+                className={`rounded-md px-2 py-1 text-[11px] ${c.scanIntervalSec === p.v ? 'bg-blue-500 text-white' : 'border border-slate-600 text-slate-400 hover:text-slate-200'}`}>
+                {p.l}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">行情数据源约每 3 秒刷新一次，更密的频率不会得到更新的报价。</p>
+          <label className="mt-2 flex cursor-pointer items-center justify-between rounded-lg border border-slate-700 bg-slate-800/60 px-3 py-2">
+            <span className="text-xs text-slate-300">
+              遵守 A股 T+1 规则
+              <span className="ml-1 text-slate-500">（当日买入次日才可卖出，更贴近实盘）</span>
+            </span>
+            <input type="checkbox" checked={c.respectT1} onChange={e => setC({ ...c, respectT1: e.target.checked })}
+              className="h-4 w-4 accent-blue-500" />
+          </label>
+        </div>
+
+        {/* 仓位与风控（全局） */}
+        <div className={group}>
+          <div className={groupTitle}>仓位与风控（全局，对所有启用策略生效）</div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="全部策略合计持仓上限">总持仓上限（只）</label>
+              <input className={inp} type="number" min={1} max={15} value={c.maxTotalPositions}
+                onChange={e => setC({ ...c, maxTotalPositions: Math.min(15, Math.max(1, Math.floor(num(e.target.value, 8)))) })} /></div>
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="单票最大仓位占比上限（%），钳制策略级占比">单票最大仓位（%）</label>
+              <input className={inp} type="number" min={5} max={100} value={c.maxPositionPct}
+                onChange={e => setC({ ...c, maxPositionPct: Math.min(100, Math.max(5, num(e.target.value, 40))) })} /></div>
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="所有策略合计，单日最多新开仓笔数">单日全局新开仓（笔）</label>
+              <input className={inp} type="number" min={1} max={20} value={c.maxDailyBuys}
+                onChange={e => setC({ ...c, maxDailyBuys: Math.min(20, Math.max(1, Math.floor(num(e.target.value, 6)))) })} /></div>
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="当日（已实现+浮动）亏损达本金该比例时，当日停止新开仓；0=关闭">日内亏损熔断（%本金，0=关）</label>
+              <input className={inp} type="number" min={0} max={50} step={0.5} value={c.dayLossCircuitPct}
+                onChange={e => setC({ ...c, dayLossCircuitPct: Math.min(50, Math.max(0, num(e.target.value, 3))) })} /></div>
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="净值自历史高点回撤达该比例时，暂停所有策略开仓（仅允许平仓）；0=关闭">回撤暂停开仓（%，0=关）</label>
+              <input className={inp} type="number" min={0} max={80} step={0.5} value={c.drawdownPausePct}
+                onChange={e => setC({ ...c, drawdownPausePct: Math.min(80, Math.max(0, num(e.target.value, 8))) })} /></div>
+          </div>
+          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+            熔断与回撤暂停只拦开仓、不拦平仓与风控卖出；触发时会在策略日志写明原因（每日一条），净值回升后回撤暂停自动解除。
+          </p>
+        </div>
+
+        {/* 交易执行 */}
+        <div className={group}>
+          <div className={groupTitle}>交易执行（模拟成交成本模型）</div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="滑点（基点，双边各计）">滑点（基点）</label>
+              <input className={inp} type="number" min={0} max={100} value={c.slippageBps}
+                onChange={e => setC({ ...c, slippageBps: Math.min(100, Math.max(0, num(e.target.value, 10))) })} /></div>
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="冲击成本（基点/每百万元成交额）">冲击成本（基点/百万元）</label>
+              <input className={inp} type="number" min={0} max={50} value={c.impactBpsPerMillion}
+                onChange={e => setC({ ...c, impactBpsPerMillion: Math.min(50, Math.max(0, num(e.target.value, 5))) })} /></div>
+          </div>
+          <p className="mt-1.5 text-[11px] text-slate-500">成交价 = 市价 ×（1 ± (滑点 + 冲击成本×订单额/百万元) / 10000），买入加价、卖出减价。</p>
+        </div>
+
+        {/* 强平规则 */}
+        <div className={group}>
+          <div className={groupTitle}>强平规则</div>
+          <label className="mb-1 block text-xs text-slate-400">
+            尾盘强制平仓时间（HH:MM）
+            <span className="ml-1 text-slate-500">— 持有达策略最长天数后，到该时间强制离场</span>
+          </label>
+          <input className={`${inp} ${hmOk ? '' : 'border-red-500'}`} type="text" placeholder="14:45" value={c.forceCloseHm}
+            onChange={e => setC({ ...c, forceCloseHm: e.target.value.trim() })} />
+          {!hmOk && <p className="mt-1 text-[11px] text-red-400">格式应为 HH:MM，如 14:45</p>}
+          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+            例如隔夜类策略「尾盘进·早盘出」若次日早盘窗口未能离场，最迟持有满最长天数后于该时间前强平，不隔夜扛单。
+          </p>
+        </div>
+
+        <div className="mt-4 flex justify-between gap-2">
+          <button onClick={() => setC({ ...DEFAULT_STRAT_AI_CFG })} disabled={!modified}
+            className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-40">
+            恢复默认
+          </button>
+          <div className="flex gap-2">
+            <button onClick={onClose}
+              className="rounded-lg border border-slate-600 px-4 py-1.5 text-sm text-slate-300 hover:bg-slate-700">取消</button>
+            <button onClick={() => hmOk && onSave({ ...c, scanIntervalSec: Math.min(300, Math.max(5, Math.floor(c.scanIntervalSec || 5))) })}
+              disabled={!hmOk}
+              className="rounded-lg bg-blue-500 px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-600 disabled:opacity-40">保存</button>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }
