@@ -11,7 +11,7 @@ import {
   openAgentAccount, adjustAgentCash, runAgentScan, valueAgent, agentFmtTime,
   MIN_SCAN_MS,
 } from '../lib/agent'
-import type { AgentAccount, AgentConfig } from '../lib/agent'
+import type { AgentAccount, AgentConfig, AgentVal, AgentTrade } from '../lib/agent'
 import { fetchMoversAuto, fetchUlistQuotes } from '../lib/fundflow'
 import type { MoverRow } from '../lib/fundflow'
 import { fetchBatchQuotes } from '../lib/watchlist'
@@ -46,6 +46,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
   const [lastScan, setLastScan] = useState('')
   const [capitalInput, setCapitalInput] = useState('100000')
   const [showSettings, setShowSettings] = useState(false)
+  const [statDetail, setStatDetail] = useState<null | 'pnl' | 'dayPnl' | 't0' | 'trades'>(null)
   const stateRef = useRef({ account, cfg, running })
   stateRef.current = { account, cfg, running }
   const scanBusy = useRef(false) // 高频模式下用 ref 防重入（state 更新有延迟）
@@ -286,16 +287,22 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
               {[
                 { label: '总资产', value: money(v.total), title: `初始资金 ¥${account.initial.toLocaleString()}` },
                 { label: '可用余额', value: money(v.cash) },
-                { label: '累计收益', value: `${v.pnl >= 0 ? '+' : ''}${money(v.pnl)}`, sub: pct(v.pnlPct), cls: pnlCls(v.pnl) },
-                { label: '今日盈亏', value: `${v.dayPnl >= 0 ? '+' : ''}${money(v.dayPnl)}`, cls: pnlCls(v.dayPnl) },
-                { label: '做T收益', value: v.t0Count ? `${v.t0Profit >= 0 ? '+' : ''}${money(v.t0Profit)}` : '--', sub: v.t0Count ? `${v.t0Count} 回合 / 胜 ${v.t0Wins}` : '底仓T+0', cls: v.t0Count ? pnlCls(v.t0Profit) : 'text-slate-500' },
+                { label: '累计收益', value: `${v.pnl >= 0 ? '+' : ''}${money(v.pnl)}`, sub: pct(v.pnlPct), cls: pnlCls(v.pnl), detail: 'pnl' as const },
+                { label: '今日盈亏', value: `${v.dayPnl >= 0 ? '+' : ''}${money(v.dayPnl)}`, cls: pnlCls(v.dayPnl), detail: 'dayPnl' as const },
+                { label: '做T收益', value: v.t0Count ? `${v.t0Profit >= 0 ? '+' : ''}${money(v.t0Profit)}` : '--', sub: v.t0Count ? `${v.t0Count} 回合 / 胜 ${v.t0Wins}` : '底仓T+0', cls: v.t0Count ? pnlCls(v.t0Profit) : 'text-slate-500', detail: 't0' as const },
                 { label: '胜率', value: v.sellCount ? `${(v.winRate * 100).toFixed(0)}%` : '--', sub: v.sellCount ? `${v.winCount}胜/${v.sellCount - v.winCount}负` : '暂无平仓' },
-                { label: '交易笔数', value: String(v.tradeCount), sub: `均盈 ${money(v.avgWin)} / 均亏 ${money(v.avgLoss)}` },
+                { label: '交易笔数', value: String(v.tradeCount), sub: `均盈 ${money(v.avgWin)} / 均亏 ${money(v.avgLoss)}`, detail: 'trades' as const },
               ].map(s => (
-                <div key={s.label} className="rounded-lg border border-slate-700 bg-slate-800/70 p-3" title={s.title ?? `${s.label} ${s.value}`}>
+                <div key={s.label} className="relative rounded-lg border border-slate-700 bg-slate-800/70 p-3" title={s.title ?? `${s.label} ${s.value}`}>
                   <div className="text-[11px] text-slate-400">{s.label}</div>
                   <div className={`truncate text-base font-bold ${s.cls ?? 'text-slate-100'}`}>{s.value}</div>
                   {s.sub && <div className="truncate text-[10px] text-slate-500">{s.sub}</div>}
+                  {s.detail && (
+                    <button onClick={() => setStatDetail(s.detail)}
+                      className="absolute right-1.5 top-1.5 rounded border border-slate-600 px-1.5 py-0.5 text-[10px] text-blue-400 hover:border-blue-500 hover:text-blue-300">
+                      明细
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -461,6 +468,9 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
         <SettingsModal cfg={cfg} onClose={() => setShowSettings(false)}
           onSave={(c) => { setCfg(c); saveAgentConfig(user, c); setShowSettings(false); showToast('AI参数已保存，下一轮扫描生效', 'success') }} />
       )}
+      {statDetail && account && v && (
+        <StatDetailModal kind={statDetail} account={account} v={v} onClose={() => setStatDetail(null)} />
+      )}
     </div>
   )
 }
@@ -581,6 +591,183 @@ function SettingsModal({ cfg, onSave, onClose }: {
           <button onClick={() => onSave({ ...c, scanIntervalMs: Math.max(MIN_SCAN_MS, Math.floor(c.scanIntervalMs || 60000)) })}
             className="rounded-lg bg-blue-500 px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-600">保存</button>
         </div>
+      </div>
+    </div>
+  )
+}
+
+// —— 统计卡明细弹窗：累计收益 / 今日盈亏 / 做T收益 / 交易笔数 ——
+function StatDetailModal({ kind, account, v, onClose }: {
+  kind: 'pnl' | 'dayPnl' | 't0' | 'trades'
+  account: AgentAccount
+  v: AgentVal
+  onClose: () => void
+}) {
+  const today = new Date()
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  const sells = account.trades.filter(x => x.action === '卖出' && x.pnl != null)
+  const todaySells = sells.filter(x => x.time.slice(0, 10) === todayStr)
+  const todayT0 = account.trades.filter(x => x.action === '买入' && x.pnl != null && x.time.slice(0, 10) === todayStr)
+  const t0Trades = account.trades.filter(x => x.reason.includes('做T'))
+  const totalFees = account.trades.reduce((s, x) => s + x.fee, 0)
+  const floatSum = v.holdings.reduce((s, h) => s + h.pnl, 0)
+  const realizedSum = sells.reduce((s, x) => s + (x.pnl ?? 0), 0)
+  const dayFloatSum = v.holdings.reduce((s, h) => s + h.dayPnl, 0)
+  const todayRealizedSum = todaySells.reduce((s, x) => s + (x.pnl ?? 0), 0)
+  const todayT0Sum = todayT0.reduce((s, x) => s + (x.pnl ?? 0), 0)
+
+  const titles: Record<string, string> = { pnl: '累计收益明细', dayPnl: '今日盈亏明细', t0: '做T收益明细', trades: '交易笔数明细' }
+
+  const SumRow = ({ label, value, strong }: { label: string; value: number; strong?: boolean }) => (
+    <div className={`flex items-center justify-between px-3 py-1.5 ${strong ? 'bg-slate-700/50 font-semibold' : ''}`}>
+      <span className="text-xs text-slate-400">{label}</span>
+      <span className={`text-sm ${pnlCls(value)}`}>{value >= 0 ? '+' : ''}{money(value)}</span>
+    </div>
+  )
+
+  const TradeTable = ({ rows, showPnl }: { rows: AgentTrade[]; showPnl?: boolean }) => (
+    <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-700">
+      <table className="w-full text-xs">
+        <thead className="sticky top-0 bg-slate-800">
+          <tr className="text-left text-slate-400">
+            <th className="px-2 py-1.5 font-normal">时间</th>
+            <th className="px-2 py-1.5 font-normal">方向</th>
+            <th className="px-2 py-1.5 font-normal">股票</th>
+            <th className="px-2 py-1.5 font-normal">价格/股数</th>
+            <th className="px-2 py-1.5 font-normal">费用</th>
+            {showPnl && <th className="px-2 py-1.5 font-normal">盈亏</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 && <tr><td colSpan={6} className="px-2 py-3 text-center text-slate-500">暂无记录</td></tr>}
+          {[...rows].reverse().map((x, i) => (
+            <tr key={i} className="border-t border-slate-700/60">
+              <td className="whitespace-nowrap px-2 py-1.5 font-mono text-slate-400">{x.time.slice(5, 16)}</td>
+              <td className={`px-2 py-1.5 ${x.action === '买入' ? 'text-red-400' : 'text-emerald-400'}`}>{x.action}</td>
+              <td className="px-2 py-1.5 text-slate-200">{x.name}<span className="ml-1 font-mono text-[10px] text-slate-500">{x.code}</span></td>
+              <td className="whitespace-nowrap px-2 py-1.5 text-slate-300">¥{x.price.toFixed(2)} / {x.shares}股</td>
+              <td className="px-2 py-1.5 text-slate-400">{money(x.fee)}</td>
+              {showPnl && <td className={`px-2 py-1.5 ${x.pnl == null ? 'text-slate-600' : pnlCls(x.pnl)}`}>{x.pnl == null ? '--' : `${x.pnl >= 0 ? '+' : ''}${money(x.pnl)}`}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+
+  return (
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-xl border border-slate-600 bg-slate-800 p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="font-semibold text-slate-100">{titles[kind]}</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200"><X size={18} /></button>
+        </div>
+
+        {kind === 'pnl' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">初始资金</div><div className="text-sm text-slate-200">{money(account.initial)}</div></div>
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">当前总资产</div><div className="text-sm text-slate-200">{money(v.total)}</div></div>
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">累计收益</div><div className={`text-sm font-bold ${pnlCls(v.pnl)}`}>{v.pnl >= 0 ? '+' : ''}{money(v.pnl)}</div></div>
+            </div>
+            <div className="overflow-hidden rounded-lg border border-slate-700 divide-y divide-slate-700/60">
+              <SumRow label="① 持仓浮动盈亏（现价较成本，做T盈亏已摊薄进成本）" value={floatSum} />
+              <SumRow label="② 已实现平仓盈亏（卖出，已扣费用）" value={realizedSum} />
+              <SumRow label="① + ② = 累计收益（尾差为四舍五入）" value={floatSum + realizedSum} strong />
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              备注：做T累计净收益 {v.t0Profit >= 0 ? '+' : ''}{money(v.t0Profit)} 已通过摊薄成本体现在①②中，不重复相加；累计交易费用 {money(totalFees)} 已计入成本与卖出盈亏。
+            </p>
+            <div className="text-xs font-medium text-slate-300">当前持仓浮动明细</div>
+            <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-700">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-slate-800"><tr className="text-left text-slate-400">
+                  <th className="px-2 py-1.5 font-normal">股票</th><th className="px-2 py-1.5 font-normal">成本</th><th className="px-2 py-1.5 font-normal">现价</th><th className="px-2 py-1.5 font-normal">浮动盈亏</th>
+                </tr></thead>
+                <tbody>
+                  {v.holdings.length === 0 && <tr><td colSpan={4} className="px-2 py-3 text-center text-slate-500">当前无持仓</td></tr>}
+                  {v.holdings.map(h => (
+                    <tr key={h.code} className="border-t border-slate-700/60">
+                      <td className="px-2 py-1.5 text-slate-200">{h.name}</td>
+                      <td className="px-2 py-1.5 text-slate-300">¥{h.cost.toFixed(2)}</td>
+                      <td className="px-2 py-1.5 text-slate-300">¥{h.price.toFixed(2)}</td>
+                      <td className={`px-2 py-1.5 ${pnlCls(h.pnl)}`}>{h.pnl >= 0 ? '+' : ''}{money(h.pnl)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="text-xs font-medium text-slate-300">已实现平仓明细（{sells.length} 笔）</div>
+            <TradeTable rows={sells} showPnl />
+          </div>
+        )}
+
+        {kind === 'dayPnl' && (
+          <div className="space-y-3">
+            <p className="rounded-lg border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-[11px] leading-relaxed text-blue-300">
+              今日盈亏 = ① 持仓今日浮动（现价较<b>昨收</b>）+ ② 今日已实现卖出盈亏 + ③ 今日做T回补净损益。
+              持仓列表里的「浮动盈亏」是较<b>成本</b>计算的，口径不同：今日新买入的股票在买入前已经涨跌的部分也计入①，所以两边对不上属正常。
+            </p>
+            <div className="overflow-hidden rounded-lg border border-slate-700 divide-y divide-slate-700/60">
+              <SumRow label="① 持仓今日浮动（较昨收）" value={dayFloatSum} />
+              <SumRow label="② 今日已实现卖出盈亏" value={todayRealizedSum} />
+              <SumRow label="③ 今日做T回补净损益" value={todayT0Sum} />
+              <SumRow label="① + ② + ③ = 今日盈亏" value={v.dayPnl} strong />
+            </div>
+            <div className="text-xs font-medium text-slate-300">持仓今日浮动明细（较昨收）</div>
+            <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-700">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-slate-800"><tr className="text-left text-slate-400">
+                  <th className="px-2 py-1.5 font-normal">股票</th><th className="px-2 py-1.5 font-normal">昨收</th><th className="px-2 py-1.5 font-normal">现价</th><th className="px-2 py-1.5 font-normal">今日浮动</th>
+                </tr></thead>
+                <tbody>
+                  {v.holdings.length === 0 && <tr><td colSpan={4} className="px-2 py-3 text-center text-slate-500">当前无持仓</td></tr>}
+                  {v.holdings.map(h => {
+                    const pc = h.shares > 0 ? h.price - h.dayPnl / h.shares : h.price
+                    return (
+                      <tr key={h.code} className="border-t border-slate-700/60">
+                        <td className="px-2 py-1.5 text-slate-200">{h.name}{h.buyDate === todayStr && <span className="ml-1 rounded bg-blue-500/20 px-1 text-[10px] text-blue-300">今日买入</span>}</td>
+                        <td className="px-2 py-1.5 text-slate-300">¥{pc.toFixed(2)}</td>
+                        <td className="px-2 py-1.5 text-slate-300">¥{h.price.toFixed(2)}</td>
+                        <td className={`px-2 py-1.5 ${pnlCls(h.dayPnl)}`}>{h.dayPnl >= 0 ? '+' : ''}{money(h.dayPnl)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="text-xs font-medium text-slate-300">今日已实现卖出（{todaySells.length} 笔）</div>
+            <TradeTable rows={todaySells} showPnl />
+            <div className="text-xs font-medium text-slate-300">今日做T回补（{todayT0.length} 笔）</div>
+            <TradeTable rows={todayT0} showPnl />
+          </div>
+        )}
+
+        {kind === 't0' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-4 gap-2 text-center">
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">累计净收益</div><div className={`text-sm font-bold ${pnlCls(v.t0Profit)}`}>{v.t0Count ? `${v.t0Profit >= 0 ? '+' : ''}${money(v.t0Profit)}` : '--'}</div></div>
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">完成回合</div><div className="text-sm text-slate-200">{v.t0Count}</div></div>
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">盈利回合</div><div className="text-sm text-slate-200">{v.t0Wins}</div></div>
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">回合胜率</div><div className="text-sm text-slate-200">{v.t0Count ? `${(v.t0Wins / v.t0Count * 100).toFixed(0)}%` : '--'}</div></div>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              一个回合 = 一次做T高抛（卖出旧股）+ 一次回补（买回）。净损益在回补时结算（已扣双边费用），并摊薄持仓成本。
+            </p>
+            <TradeTable rows={t0Trades} showPnl />
+          </div>
+        )}
+
+        {kind === 'trades' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">总笔数</div><div className="text-sm text-slate-200">{account.trades.length}</div></div>
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">买入</div><div className="text-sm text-red-400">{account.trades.filter(x => x.action === '买入').length}</div></div>
+              <div className="rounded-lg bg-slate-900/60 p-2"><div className="text-[10px] text-slate-500">卖出</div><div className="text-sm text-emerald-400">{account.trades.filter(x => x.action === '卖出').length}</div></div>
+            </div>
+            <TradeTable rows={account.trades} showPnl />
+          </div>
+        )}
       </div>
     </div>
   )
