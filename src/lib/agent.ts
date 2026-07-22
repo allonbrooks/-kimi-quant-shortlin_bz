@@ -48,6 +48,7 @@ export interface AgentPosition {
   t0?: T0Pending | null // 待回补的做T高抛
   t0Date?: string     // t0Avail 对应的日期
   t0Avail?: number    // 当日可做T的旧股数（T+1 下当日买入为 0，隔夜的已回补新股不可再做T）
+  todayBought?: number // 当日买入股数（T+1 锁仓：可卖数量 = shares - todayBought）
 }
 
 export interface AgentTrade {
@@ -181,6 +182,13 @@ export const buyFill = (px: number, amount: number, cfg: AgentConfig) =>
 export const sellFill = (px: number, amount: number, cfg: AgentConfig) =>
   px * (1 - slipBps(amount, cfg) / 1e4)
 
+// T+1 锁仓股数：优先用 todayBought；旧数据缺字段时按 buyDate 推断（今天建的仓全部锁）
+export const lockedShares = (p: AgentPosition, today: string, respectT1: boolean): number => {
+  if (!respectT1) return 0
+  const tb = p.todayBought ?? (p.buyDate === today ? p.shares : 0)
+  return Math.min(Math.max(tb, 0), p.shares)
+}
+
 // —— 一轮扫描：先做T回补/卖出，再做T高抛，最后买入，返回新账户与本轮事件 ——
 export function runAgentScan(acc: AgentAccount, movers: MoverRow[],
   quotes: Record<string, { price: number; prevClose?: number }>,
@@ -200,10 +208,12 @@ export function runAgentScan(acc: AgentAccount, movers: MoverRow[],
   // 1) 持仓处理：做T回补 > 止盈/止损/超时 > 做T高抛
   const kept: AgentPosition[] = []
   for (const p of positions) {
-    // 新的一天：重置可做T旧股数（T+1 下当日建仓无旧股可做T）
+    // 新的一天：重置当日买入锁仓与可做T旧股数（全部转为旧股）
     if (p.t0Date !== today) {
       p.t0Date = today
-      p.t0Avail = (cfg.respectT1 && p.buyDate === today) ? 0 : p.shares
+      // 兼容旧数据：没有 todayBought 字段且今天才建的仓，全天锁仓
+      p.todayBought = (p.todayBought == null && p.buyDate === today) ? p.shares : 0
+      p.t0Avail = p.shares - lockedShares(p, today, cfg.respectT1)
     }
     const px = quotes[p.code]?.price ?? 0
     if (!px) { kept.push(p); continue }
@@ -225,7 +235,8 @@ export function runAgentScan(acc: AgentAccount, movers: MoverRow[],
           ? `做T回补：${overnight ? '隔夜挂单按市价' : '尾盘 14:55 强制'}回补 @ ¥${fill.toFixed(2)}，本轮做T${delta >= 0 ? '盈利' : '亏损'} ¥${Math.abs(delta).toFixed(2)}，成本摊薄至 ¥${newCost.toFixed(2)}`
           : `做T回补：较高抛价 ¥${p.t0.soldPrice.toFixed(2)} 回落 ${cfg.t0BackPct}% 触发回补 @ ¥${fill.toFixed(2)}，本轮做T${delta >= 0 ? '盈利' : '亏损'} ¥${Math.abs(delta).toFixed(2)}，成本摊薄至 ¥${newCost.toFixed(2)}`
         p.shares = restored; p.cost = newCost; p.t0 = null
-        if (overnight) p.t0Avail = restored // 隔夜挂单回补后全仓均为旧股，重置当日做T额度
+        // 回补属于当日买入：计入 T+1 锁仓，当日不可再卖/再做T（t0Avail 保持高抛时扣减后的值）
+        p.todayBought = (p.todayBought ?? 0) + q
         t0Profit = +(t0Profit + delta).toFixed(2); t0Count++; if (delta > 0) t0Wins++
         trades.push({ time: t, action: '买入', code: p.code, name: p.name, price: fill, shares: q, amount: +(q * fill).toFixed(2), fee: +(q * fill * FEE_BUY).toFixed(2), reason, pnl: delta, pnlPct: +(delta / (q * fill) * 100).toFixed(2) })
         logs.push({ time: t, type: 'buy', text: `${p.name} ${reason}` })
@@ -243,20 +254,29 @@ export function runAgentScan(acc: AgentAccount, movers: MoverRow[],
       else if (holdDays >= cfg.maxHoldDays) reason = `持仓 ${holdDays} 天超过上限 ${cfg.maxHoldDays} 天，超短线纪律离场`
     }
     if (reason) {
-      if (cfg.respectT1 && p.buyDate === today) {
-        logs.push({ time: t, type: 'risk', text: `${p.name} 触发「${reason}」，但受 T+1 规则限制当日不可卖出，明日优先处理` })
+      // T+1：可卖数量 = 持仓 − 当日买入锁仓（券商口径，卖旧留新）
+      const locked = lockedShares(p, today, cfg.respectT1)
+      const qty = Math.floor((p.shares - locked) / 100) * 100
+      if (qty < 100) {
+        const why = locked > 0
+          ? `当日买入的 ${locked} 股受 T+1 锁仓，可卖数量不足 100 股`
+          : '受 T+1 规则限制当日不可卖出'
+        logs.push({ time: t, type: 'risk', text: `${p.name} 触发「${reason}」，但${why}，明日优先处理` })
         kept.push(p); continue
       }
-      const fill = +sellFill(px, p.shares * px, cfg).toFixed(3)
-      const proceeds = +(p.shares * fill * (1 - FEE_SELL)).toFixed(2)
-      const pnl = +(p.shares * (fill - p.cost) - p.shares * fill * FEE_SELL).toFixed(2)
+      const fill = +sellFill(px, qty * px, cfg).toFixed(3)
+      const proceeds = +(qty * fill * (1 - FEE_SELL)).toFixed(2)
+      const pnl = +(qty * (fill - p.cost) - qty * fill * FEE_SELL).toFixed(2)
       cash = +(cash + proceeds).toFixed(2)
-      trades.push({ time: t, action: '卖出', code: p.code, name: p.name, price: fill, shares: p.shares, amount: +(p.shares * fill).toFixed(2), fee: +(p.shares * fill * FEE_SELL).toFixed(2), reason, pnl, pnlPct: +(fill / p.cost * 100 - 100).toFixed(2) })
-      const txt = `卖出 ${p.name} ${p.shares}股 @ ¥${fill.toFixed(2)}（${reason}），${pnl >= 0 ? '盈利' : '亏损'} ¥${Math.abs(pnl).toFixed(2)}`
+      trades.push({ time: t, action: '卖出', code: p.code, name: p.name, price: fill, shares: qty, amount: +(qty * fill).toFixed(2), fee: +(qty * fill * FEE_SELL).toFixed(2), reason, pnl, pnlPct: +(fill / p.cost * 100 - 100).toFixed(2) })
+      const left = p.shares - qty
+      const leftNote = left > 0 ? `，剩余 ${left} 股（含 T+1 锁仓 ${locked} 股）继续持有，明日可卖` : ''
+      const txt = `卖出 ${p.name} ${qty}股 @ ¥${fill.toFixed(2)}（${reason}），${pnl >= 0 ? '盈利' : '亏损'} ¥${Math.abs(pnl).toFixed(2)}${leftNote}`
       logs.push({ time: t, type: 'sell', text: txt })
       events.push({ kind: 'sell', text: txt })
-      p.shares = 0
-      if (p.t0 && p.t0.soldShares > 0) kept.push(p) // 有做T待回补：保留壳仓位等回补
+      p.shares = left
+      p.t0Avail = Math.max(0, (p.t0Avail ?? 0) - qty) // 卖掉的旧股同步扣减当日可做T额度
+      if (left > 0 || (p.t0 && p.t0.soldShares > 0)) kept.push(p) // 锁仓剩余或有做T待回补：保留仓位
       continue
     }
 
@@ -308,7 +328,7 @@ export function runAgentScan(acc: AgentAccount, movers: MoverRow[],
     const fill = +buyFill(m.price, shares * m.price, cfg).toFixed(3)
     const cost = +(fill * (1 + FEE_BUY)).toFixed(3)
     cash = +(cash - shares * cost).toFixed(2)
-    positions.push({ code: m.code, name: m.name, shares, cost, buyTime: t, buyDate: today, score, signals, t0: null })
+    positions.push({ code: m.code, name: m.name, shares, cost, buyTime: t, buyDate: today, score, signals, t0: null, t0Date: today, t0Avail: 0, todayBought: shares })
     trades.push({ time: t, action: '买入', code: m.code, name: m.name, price: fill, shares, amount: +(shares * fill).toFixed(2), fee: +(shares * fill * FEE_BUY).toFixed(2), reason: `信号分 ${score}：${signals.join('；')}（成交价已计滑点+冲击 ${bps.toFixed(0)}bp）` })
     const txt = `买入 ${m.name} ${shares}股 @ ¥${fill.toFixed(2)}（信号分 ${score}）：${signals.join('；')}`
     logs.push({ time: t, type: 'buy', text: txt })
@@ -335,6 +355,7 @@ export interface AgentHoldingVal extends AgentPosition {
   dayPnl: number
   holdDays: number
   sellable: boolean
+  sellableShares: number // 当日可卖股数（= 持仓 − T+1 锁仓）
 }
 
 export interface AgentVal {
@@ -364,12 +385,14 @@ export function valueAgent(acc: AgentAccount,
     const pc = quotes[p.code]?.prevClose ?? acc.prevClose[p.code] ?? p.cost
     const mktVal = p.shares * price
     const pnl = +(p.shares * (price - p.cost)).toFixed(2)
+    const locked = lockedShares(p, today, cfg.respectT1)
     return {
       ...p, price, mktVal, pnl,
       pnlPct: p.cost > 0 ? price / p.cost - 1 : 0,
       dayPnl: +(p.shares * (price - pc)).toFixed(2),
       holdDays: daysBetween(p.buyDate, today),
-      sellable: !cfg.respectT1 || p.buyDate !== today,
+      sellable: p.shares - locked > 0,
+      sellableShares: p.shares - locked,
     }
   })
   const sells = acc.trades.filter(x => x.action === '卖出' && x.pnl != null)

@@ -346,7 +346,13 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
                         </td>
                         <td className="px-2 py-2 text-slate-300">
                           {h.holdDays}天
-                          {!h.sellable && <span className="ml-1 text-[10px] text-amber-400">T+1</span>}
+                          {!h.sellable && <span className="ml-1 text-[10px] text-amber-400" title="当日买入，T+1 锁仓，明日可卖">T+1</span>}
+                          {h.sellable && h.sellableShares < h.shares && (
+                            <span className="ml-1 text-[10px] text-amber-400"
+                              title={`当日买入 ${h.shares - h.sellableShares} 股 T+1 锁仓（明日可卖），当前可卖 ${h.sellableShares} 股`}>
+                              锁{h.shares - h.sellableShares}股
+                            </span>
+                          )}
                           {h.t0 && h.t0.soldShares > 0 && (
                             <span className="ml-1 rounded bg-cyan-500/20 px-1 text-[10px] text-cyan-300"
                               title={`做T高抛 ${h.t0.soldShares} 股 @ ¥${h.t0.soldPrice.toFixed(2)}，待回落或尾盘回补`}>

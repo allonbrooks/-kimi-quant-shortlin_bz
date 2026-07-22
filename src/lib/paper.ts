@@ -20,8 +20,17 @@ export interface PaperAccount {
 }
 
 const keyOf = (user: string) => `paper_account_v1_${user}`
+const t1Key = (user: string) => `paper_t1_${user}`
 export const FEE_BUY = 0.00025
 export const FEE_SELL = 0.00075 // 含印花税
+
+// 手动模拟盘 T+1 开关（默认开启，更贴近实盘）
+export function loadPaperT1(user: string): boolean {
+  try { const v = localStorage.getItem(t1Key(user)); return v == null ? true : v === '1' } catch { return true }
+}
+export function savePaperT1(user: string, on: boolean) {
+  localStorage.setItem(t1Key(user), on ? '1' : '0')
+}
 
 export function loadAccount(user: string): PaperAccount | null {
   try {
@@ -63,21 +72,23 @@ export function openAccount(signals: LiveSignal[], asOf: string, initial = 10000
 
 // 调仓：卖出全部现有持仓，按最新 Top3 重建
 export function rebalance(acc: PaperAccount, signals: LiveSignal[], asOf: string,
-  prices: Record<string, Record<string, number>>, strategy?: string, nHold = 3): PaperAccount {
+  prices: Record<string, Record<string, number>>, strategy?: string, nHold = 3, respectT1 = false): PaperAccount {
   let cash = acc.cash
   const trades = [...acc.trades]
   // 手动新增的自选持仓在调仓时保留，只重建因子仓位
   const manual = acc.positions.filter(p => p.manual)
-  for (const p of acc.positions.filter(p => !p.manual)) {
+  // T+1：当日买入的持仓锁仓，调仓时保留并跳过卖出
+  const locked = respectT1 ? acc.positions.filter(p => !p.manual && p.buyDate === asOf) : []
+  for (const p of acc.positions.filter(p => !p.manual && !locked.includes(p))) {
     const px = latestPrice(prices[p.code], p.cost)
     const proceeds = p.shares * px * (1 - FEE_SELL)
     cash += proceeds
     trades.push({ date: asOf, action: '卖出', detail: `${p.name} ${p.shares}股 @ ¥${px.toFixed(2)}` })
   }
   const budget = cash / nHold
-  const positions: Position[] = [...manual]
+  const positions: Position[] = [...manual, ...locked]
   for (const { s, shares } of pickAffordable(signals, budget, nHold)) {
-    if (manual.some(m => m.code === s.code)) continue
+    if (manual.some(m => m.code === s.code) || locked.some(l => l.code === s.code)) continue
     const cost = +(s.price * (1 + FEE_BUY)).toFixed(3)
     cash -= shares * cost
     positions.push({ code: s.code, name: s.name, shares, cost, buyDate: asOf })
@@ -112,11 +123,15 @@ export function adjustCash(acc: PaperAccount, amount: number, date: string): Pap
 }
 
 
-// 单只卖出（止损/止盈/主动卖出）
+// 单只卖出（止损/止盈/主动卖出）；respectT1 开启时当日买入不可卖
 export function sellPosition(acc: PaperAccount, code: string,
-  prices: Record<string, Record<string, number>>, asOf: string, reason = '卖出'): PaperAccount {
+  prices: Record<string, Record<string, number>>, asOf: string, reason = '卖出',
+  respectT1 = false): PaperAccount | { error: string } {
   const pos = acc.positions.find(p => p.code === code)
   if (!pos) return acc
+  if (respectT1 && pos.buyDate === asOf) {
+    return { error: `${pos.name} 为当日买入，按 T+1 规则当日不可卖出，请明日再操作（可在模拟盘标题栏关闭 T+1 开关）` }
+  }
   const px = latestPrice(prices[code], pos.cost)
   const proceeds = pos.shares * px * (1 - FEE_SELL)
   const trades = [...acc.trades, {

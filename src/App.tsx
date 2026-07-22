@@ -5,7 +5,7 @@ import { fetchLiveSignals, computeSignals, STRATEGY_WEIGHTS, type LiveSignal, ty
 import { fetchQuote, loadWatchlist, saveWatchlist, fetchTrends, fetchDailyKline, fetchBatchQuotes, type WatchQuote } from './lib/watchlist'
 import {
   loadAccount, saveAccount, resetAccount, openAccount, rebalance, adjustCash, sellPosition, addManualPosition,
-  valueAccount, equityCurve, type PaperAccount,
+  valueAccount, equityCurve, loadPaperT1, savePaperT1, type PaperAccount,
 } from './lib/paper'
 import { fetchFundFlowAuto, yi, type FundFlowItem } from './lib/fundflow'
 import { fetchNews, type NewsItem } from './lib/news'
@@ -138,8 +138,10 @@ export default function App() {
 
   // 模拟盘账户（按用户隔离存储）
   const [account, setAccount] = useState<PaperAccount | null>(null)
+  const [paperT1, setPaperT1] = useState(true) // 手动模拟盘 T+1 开关
   useEffect(() => {
     setAccount(user ? loadAccount(user) : null)
+    setPaperT1(user ? loadPaperT1(user) : true)
     const st = loadStrat()
     setStrat(st)
     try {
@@ -200,7 +202,7 @@ export default function App() {
   }
   const handleRebalance = () => {
     if (!account || live.status !== 'done' || !hasPrices) return
-    const acc = rebalance(account, live.signals, live.asOf, live.prices, strat, nHold)
+    const acc = rebalance(account, live.signals, live.asOf, live.prices, strat, nHold, paperT1)
     if (user) saveAccount(user, acc); setAccount(acc)
   }
   const handleAddManual = () => {
@@ -242,7 +244,8 @@ export default function App() {
       body: `确定${reason} ${name} 吗？将按最新价成交，并扣除卖出费用（佣金+印花税）。`,
       okText: `确定${reason}`,
       onOk: () => {
-        const acc = sellPosition(account, code, live.prices, live.asOf, reason)
+        const acc = sellPosition(account, code, live.prices, live.asOf, reason, paperT1)
+        if ('error' in acc) { showToast(acc.error); return }
         if (user) saveAccount(user, acc); setAccount(acc)
         showToast(`${reason}完成 ✓ ${name} 已按最新价卖出，资金回到可用余额`, 'success')
       },
@@ -516,6 +519,17 @@ export default function App() {
                   跟随：{STRATS.find(x => x.key === account.strategy)?.name ?? account.strategy}
                 </span>
               )}
+              <label
+                className="flex cursor-pointer select-none items-center gap-1 rounded bg-sky-500/20 px-2 py-0.5 text-xs text-slate-200"
+                title="开启后：当日买入的持仓次日才可卖出（A股 T+1 规则），更贴近实盘；关闭则当天买当天可卖">
+                <input
+                  type="checkbox"
+                  checked={paperT1}
+                  onChange={e => { setPaperT1(e.target.checked); if (user) savePaperT1(user, e.target.checked) }}
+                  className="accent-sky-500"
+                />
+                T+1
+              </label>
             </h2>
             <div className="flex min-w-0 max-w-full flex-wrap gap-2">
               {!account && (
