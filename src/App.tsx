@@ -12,6 +12,7 @@ import { fetchNews, type NewsItem } from './lib/news'
 import { currentUser, logout } from './lib/auth'
 import AuthScreen from './components/AuthScreen'
 import AgentPanel from './components/AgentPanel'
+import StratPanel from './components/StratPanel'
 import { inTradingSession } from './lib/agent'
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
@@ -827,6 +828,20 @@ export default function App() {
             setDlgInput={setDlgInput}
             dlgInput2={dlgInput2}
             setDlgInput2={setDlgInput2}
+          />
+        </section>
+
+        {/* AI · 策略短线（通栏，位于 AI 量化超短线下方） */}
+        <section className="span-all rounded-xl border border-blue-500/40 bg-blue-500/10 p-5">
+          <StratPanel
+            user={user}
+            openChart={openChart}
+            showToast={showToast}
+            setDlg={setDlg}
+            setDlgInput={setDlgInput}
+            signals={signals}
+            prices={live.status === 'done' ? live.prices : {}}
+            hasPrices={hasPrices}
           />
         </section>
 

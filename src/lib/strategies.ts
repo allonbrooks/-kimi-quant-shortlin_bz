@@ -1,0 +1,141 @@
+// AI · 策略短线 —— 策略注册表
+// 每个策略：独立买入/卖出时间窗口 + 可编辑参数（信号分阈值、当日涨幅区间、止盈止损、仓位规则）
+// 买入条件只使用 live.ts 实际可用字段：信号分 score（z 分数合计）、live.prices 历史收盘价、
+// 实时报价（fetchUlistQuotes 的 price/prevClose 推导当日涨幅）
+export type RiskLevel = '低' | '中低' | '中' | '中高' | '高'
+export type StrategyKind = 'overnight' | 'breakout' | 'pullback' | 'reversal' | 'leader'
+
+export interface StrategyParams {
+  minScore: number      // 买入信号分阈值（live 信号分为多因子 z 分数合计，Top15 榜，通常 0~4）
+  pctMin: number        // 当日涨幅下限 %（较昨收）
+  pctMax: number        // 当日涨幅上限 %（避免追涨停买不进）
+  takeProfit: number    // 止盈 %
+  stopLoss: number      // 止损 %（负数）
+  maxHoldDays: number   // 最长持有交易日数（按自然日近似，到点尾盘强制平仓）
+  positionPct: number   // 单票资金占总资产比例 0-1
+  maxPositions: number  // 该策略最大同时持仓数
+  maxDailyBuys: number  // 该策略每日最多新开仓笔数
+}
+
+export interface StrategyDef {
+  id: string
+  kind: StrategyKind
+  name: string
+  desc: string                  // 一句话描述（UI 卡片）
+  risk: RiskLevel
+  buyWindow: [string, string]   // 买入时间窗口 'HH:MM'
+  sellWindow: [string, string]  // 卖出时间窗口（止盈/止损盘中随时生效，窗口用于纪律性离场）
+  exitDays: number              // 持有满 N 日后，在卖出时间窗口内纪律离场
+  lookback: number              // 历史回溯参数：突破=N 日新高；回踩/反转=均线/连阴天数参考
+  params: StrategyParams
+}
+
+export const STRATEGIES: StrategyDef[] = [
+  {
+    id: 'overnight', kind: 'overnight',
+    name: '尾盘进·早盘出',
+    desc: '尾盘 14:30 后买入信号分达标、当日涨幅温和的标的，次日早盘卖出，赚隔夜情绪差。',
+    risk: '中',
+    buyWindow: ['14:30', '14:55'],
+    sellWindow: ['09:35', '10:30'],
+    exitDays: 1,
+    lookback: 0,
+    params: {
+      minScore: 1.2, pctMin: 0, pctMax: 5,
+      takeProfit: 2.0, stopLoss: -2.5, maxHoldDays: 2,
+      positionPct: 0.3, maxPositions: 2, maxDailyBuys: 2,
+    },
+  },
+  {
+    id: 'breakout', kind: 'breakout',
+    name: '平台突破',
+    desc: '盘中价格创 20 日新高且信号分达标时追入，趋势确认后快进快出。',
+    risk: '中高',
+    buyWindow: ['09:45', '14:30'],
+    sellWindow: ['09:35', '14:55'],
+    exitDays: 3,
+    lookback: 20,
+    params: {
+      minScore: 1.5, pctMin: 1, pctMax: 7,
+      takeProfit: 4.0, stopLoss: -2.0, maxHoldDays: 3,
+      positionPct: 0.25, maxPositions: 2, maxDailyBuys: 1,
+    },
+  },
+  {
+    id: 'pullback', kind: 'pullback',
+    name: '回踩低吸',
+    desc: '多头趋势股（站上 20 日线）回踩 5/10 日均线附近企稳时低吸，跌破止损离场。',
+    risk: '中',
+    buyWindow: ['09:45', '14:30'],
+    sellWindow: ['09:35', '14:55'],
+    exitDays: 3,
+    lookback: 10,
+    params: {
+      minScore: 1.0, pctMin: -3, pctMax: 3,
+      takeProfit: 3.5, stopLoss: -2.0, maxHoldDays: 3,
+      positionPct: 0.25, maxPositions: 2, maxDailyBuys: 1,
+    },
+  },
+  {
+    id: 'reversal', kind: 'reversal',
+    name: '缩量反转',
+    desc: '连续回调 3 日后首次转强（当日翻红）且信号分更高要求，轻仓试错博反转。',
+    risk: '中低',
+    buyWindow: ['10:00', '14:30'],
+    sellWindow: ['09:35', '14:55'],
+    exitDays: 4,
+    lookback: 3,
+    params: {
+      minScore: 1.8, pctMin: 0.5, pctMax: 6,
+      takeProfit: 3.0, stopLoss: -1.8, maxHoldDays: 4,
+      positionPct: 0.15, maxPositions: 1, maxDailyBuys: 1,
+    },
+  },
+  {
+    id: 'leader', kind: 'leader',
+    name: '强势龙头',
+    desc: '只做信号分 Top1 且当日最强的票，严止损、最小仓位，纯强者恒强博弈。',
+    risk: '高',
+    buyWindow: ['09:45', '14:00'],
+    sellWindow: ['09:35', '14:55'],
+    exitDays: 1,
+    lookback: 0,
+    params: {
+      minScore: 2.0, pctMin: 2, pctMax: 9,
+      takeProfit: 5.0, stopLoss: -1.5, maxHoldDays: 2,
+      positionPct: 0.1, maxPositions: 1, maxDailyBuys: 1,
+    },
+  },
+]
+
+export const STRATEGY_MAP: Record<string, StrategyDef> =
+  Object.fromEntries(STRATEGIES.map(s => [s.id, s]))
+
+export const defaultParams = (id: string): StrategyParams => ({ ...STRATEGY_MAP[id].params })
+
+// —— 策略启用状态与参数覆盖（localStorage，按登录用户隔离）——
+export interface StratCfg {
+  enabled: string[]                       // 勾选的策略 id
+  params: Record<string, StrategyParams>  // 参数覆盖（未覆盖用默认）
+}
+const cfgKey = (user: string) => `strat_cfg_v1_${user}`
+
+export function loadStratCfg(user: string): StratCfg {
+  try {
+    const raw = localStorage.getItem(cfgKey(user))
+    if (raw) {
+      const p = JSON.parse(raw) as StratCfg
+      if (Array.isArray(p.enabled)) return { enabled: p.enabled, params: p.params ?? {} }
+    }
+  } catch { /* ignore */ }
+  // 默认勾选两个中风险策略
+  return { enabled: ['overnight', 'pullback'], params: {} }
+}
+export function saveStratCfg(user: string, c: StratCfg) {
+  localStorage.setItem(cfgKey(user), JSON.stringify(c))
+}
+
+// 取策略当前生效参数（默认 + 用户覆盖）
+export function effectiveParams(cfg: StratCfg, id: string): StrategyParams {
+  return { ...defaultParams(id), ...(cfg.params[id] ?? {}) }
+}
