@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Bot, Play, Pause, Settings2, RotateCcw, PlusCircle, MinusCircle,
   ChevronDown, ChevronUp, ScanLine, X, Eraser, Trash2, Flame,
-  ShieldAlert, AlertTriangle,
+  ShieldAlert, AlertTriangle, FlaskConical,
 } from 'lucide-react'
 import {
   loadStratAccount, saveStratAccount, resetStratAccount,
@@ -22,6 +22,8 @@ import { inTradingSession, agentFmtTime } from '../lib/agent'
 import { fetchUlistQuotes } from '../lib/fundflow'
 import { fetchBatchQuotes } from '../lib/watchlist'
 import type { LiveData, LiveSignal } from '../lib/live'
+import { recordSnap } from '../lib/snapshot'
+import BacktestCenter from './BacktestCenter'
 
 const money = (v: number) => `¥${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const pct = (v: number) => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)}%`
@@ -59,9 +61,11 @@ interface Props {
   signals: LiveSignal[]
   prices: LiveData['prices']
   hasPrices: boolean
+  poolStocks: { code: string; name: string }[]
+  poolName: string
 }
 
-export default function StratPanel({ user, openChart, showToast, setDlg, setDlgInput, signals, prices, hasPrices }: Props) {
+export default function StratPanel({ user, openChart, showToast, setDlg, setDlgInput, signals, prices, hasPrices, poolStocks, poolName }: Props) {
   const [account, setAccount] = useState<StratAccount | null>(() => loadStratAccount(user))
   const [cfg, setCfg] = useState<StratCfg>(() => loadStratCfg(user))
   const [aiCfg, setAiCfg] = useState<StratAiCfg>(() => loadStratAiCfg(user))
@@ -75,6 +79,7 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [showAiSettings, setShowAiSettings] = useState(false)
   const [statDetail, setStatDetail] = useState<null | 'pnl' | 'dayPnl' | 'trades'>(null)
+  const [showBacktest, setShowBacktest] = useState(false)
   const stateRef = useRef({ account, cfg, aiCfg, running, signals, prices })
   stateRef.current = { account, cfg, aiCfg, running, signals, prices }
   const scanBusy = useRef(false)
@@ -221,6 +226,18 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
   // 全局风控状态：与引擎闸门同一计算口径，每次评估刷新报价后重渲染即更新
   const risk = account ? evalStratRisk(account, quotes, aiCfg, agentFmtTime(new Date()).slice(0, 10)) : null
 
+  // 权益快照：估值变化时按交易日记录总权益（供「策略表现对比」净值曲线使用）
+  useEffect(() => {
+    if (v) recordSnap(`strat_equity_snap_v1_${user}`, v.total)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [v?.total, user])
+
+  // 回测中心「一键应用」：合并当前生效参数后回写覆盖（仅止盈/止损等实盘参数）
+  const applyBtParams = (id: string, partial: Partial<StrategyParams>) => {
+    const next = { ...cfg, params: { ...cfg.params, [id]: { ...effectiveParams(cfg, id), ...partial } } }
+    setCfg(next); saveStratCfg(user, next)
+  }
+
   return (
     <div>
       {/* 头部 */}
@@ -249,14 +266,20 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
             </span>
           )}
         </h2>
-        {account && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            {lastScan && <span>最近评估 {lastScan}</span>}
-            {running
-              ? <span className="text-blue-300">{fmtInterval(aiCfg.scanIntervalSec)}按策略窗口自动评估</span>
-              : <span>已停止：不自动评估，可点「立即评估」手动刷新行情</span>}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button onClick={() => setShowBacktest(true)} title="用历史日线对策略做近似回测与参数寻优"
+            className="flex items-center gap-1.5 rounded-lg border border-blue-500/50 bg-blue-500/10 px-3 py-1.5 text-xs font-semibold text-blue-300 hover:bg-blue-500/20">
+            <FlaskConical size={13} /> 回测中心
+          </button>
+          {account && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              {lastScan && <span>最近评估 {lastScan}</span>}
+              {running
+                ? <span className="text-blue-300">{fmtInterval(aiCfg.scanIntervalSec)}按策略窗口自动评估</span>
+                : <span>已停止：不自动评估，可点「立即评估」手动刷新行情</span>}
+            </div>
+          )}
+        </div>
       </div>
 
       {!account ? (
@@ -567,6 +590,16 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
       )}
       {statDetail && account && v && (
         <StatDetailModal kind={statDetail} account={account} v={v} onClose={() => setStatDetail(null)} />
+      )}
+      {showBacktest && (
+        <BacktestCenter
+          user={user}
+          poolStocks={poolStocks}
+          poolName={poolName}
+          onClose={() => setShowBacktest(false)}
+          onApplyParams={applyBtParams}
+          showToast={showToast}
+        />
       )}
     </div>
   )

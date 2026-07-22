@@ -20,6 +20,7 @@ import { currentUser, logout } from './lib/auth'
 import AuthScreen from './components/AuthScreen'
 import AgentPanel from './components/AgentPanel'
 import StratPanel from './components/StratPanel'
+import ComparePanel from './components/ComparePanel'
 import { inTradingSession } from './lib/agent'
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
@@ -916,7 +917,14 @@ export default function App() {
             signals={signals}
             prices={live.status === 'done' ? live.prices : {}}
             hasPrices={hasPrices}
+            poolStocks={poolStocks}
+            poolName={POOLS.find(p => p.id === pool)?.name ?? ''}
           />
+        </section>
+
+        {/* 策略表现对比（通栏，位于 AI 策略短线下方） */}
+        <section className="span-all rounded-xl border border-slate-700/60 bg-slate-800/60 p-5">
+          <ComparePanel user={user} />
         </section>
 
         {/* Fund flow monitor */}

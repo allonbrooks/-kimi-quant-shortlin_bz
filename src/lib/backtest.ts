@@ -1,0 +1,456 @@
+// 历史回测引擎：用日线数据对 5 个内置策略做近似回测
+// 重要口径：历史「信号分」不可得（依赖实时行情/资金/板块数据），
+// 回测仅使用价格/量能代理条件近似入场，结果仅供参数敏感性参考。
+
+import type { StrategyDef, StrategyParams } from './strategies';
+import { FEE_BUY, FEE_SELL } from './paper';
+import { buyFill, sellFill, DEFAULT_CFG } from './agent';
+import type { KRow } from './kline';
+
+// 与实盘模拟一致的成交成本模型（10bp 滑点 + 5bp/百万 冲击）
+const COST_CFG = { ...DEFAULT_CFG };
+
+/** 回测参数 = 策略参数 + 回测专用代理参数（放量阈值） */
+export interface BtParams extends StrategyParams {
+  volRatioMin: number;
+}
+
+export const DEFAULT_VOL_RATIO: Record<string, number> = {
+  overnight: 1.2,
+  breakout: 1.5,
+  pullback: 0,
+  reversal: 0, // reversal 用缩量条件
+  leader: 1.5,
+};
+
+export function defaultBtParams(def: StrategyDef): BtParams {
+  return {
+    ...def.params,
+    volRatioMin: DEFAULT_VOL_RATIO[def.id] ?? 0,
+  };
+}
+
+export interface BtTrade {
+  code: string;
+  name: string;
+  buyDate: string;
+  buyPrice: number;
+  sellDate: string;
+  sellPrice: number;
+  shares: number;
+  pnl: number;
+  pnlPct: number;
+  reason: string;
+}
+
+export interface BtMetrics {
+  totalReturn: number; // 小数
+  annReturn: number;
+  winRate: number; // 小数
+  profitFactor: number; // 总盈/总亏，无亏损时为 Infinity
+  maxDrawdown: number; // 小数（正数）
+  sharpe: number;
+  trades: number;
+  finalEquity: number;
+  days: number;
+}
+
+export interface BtResult {
+  id: string;
+  name: string;
+  initial: number;
+  curve: { date: string; equity: number }[];
+  trades: BtTrade[];
+  metrics: BtMetrics;
+}
+
+interface OpenPos {
+  code: string;
+  name: string;
+  buyIdx: number;
+  buyDate: string;
+  buyPrice: number; // 含费成本单价
+  shares: number;
+}
+
+function ma(closes: number[], idx: number, n: number): number | null {
+  if (idx - n + 1 < 0) return null;
+  let s = 0;
+  for (let i = idx - n + 1; i <= idx; i++) s += closes[i];
+  return s / n;
+}
+
+/** 入场代理条件（T 日收盘确认，按收盘价成交）；closes 为预计算收盘价数组 */
+function entryOk(
+  defId: string,
+  rows: KRow[],
+  closes: number[],
+  i: number,
+  p: BtParams,
+): boolean {
+  const r = rows[i];
+  const prev = rows[i - 1];
+  if (!prev || prev.close <= 0) return false;
+  const chg = ((r.close - prev.close) / prev.close) * 100;
+  if (chg < p.pctMin || chg > p.pctMax) return false;
+  const volRatio =
+    i >= 5
+      ? r.vol /
+        (rows.slice(i - 5, i).reduce((s, x) => s + x.vol, 0) / 5 || 1)
+      : 1;
+  switch (defId) {
+    case 'overnight':
+      return volRatio >= p.volRatioMin;
+    case 'breakout': {
+      if (i < 20) return false;
+      let hh = -Infinity;
+      for (let k = i - 20; k < i; k++) hh = Math.max(hh, rows[k].close);
+      return r.close > hh && volRatio >= p.volRatioMin;
+    }
+    case 'pullback': {
+      const m20 = ma(closes, i, 20);
+      if (m20 == null || r.close <= m20) return false;
+      const m5 = ma(closes, i, 5);
+      const m10 = ma(closes, i, 10);
+      const near = (m: number | null) =>
+        m != null && Math.abs(r.close - m) / m <= 0.02;
+      return near(m5) || near(m10);
+    }
+    case 'reversal': {
+      if (i < 5) return false;
+      const down3 =
+        rows[i - 1].close < rows[i - 2].close &&
+        rows[i - 2].close < rows[i - 3].close;
+      const avgV = rows.slice(i - 5, i).reduce((s, x) => s + x.vol, 0) / 5 || 1;
+      return down3 && chg >= p.pctMin && r.vol < avgV;
+    }
+    case 'leader':
+      // 全池口径在 runBacktest 中单独处理，这里只判断个股条件
+      return volRatio >= p.volRatioMin;
+    default:
+      return false;
+  }
+}
+
+export function calcMetrics(
+  curve: { date: string; equity: number }[],
+  trades: BtTrade[],
+  initial: number,
+): BtMetrics {
+  const finalEquity = curve.length ? curve[curve.length - 1].equity : initial;
+  const totalReturn = initial > 0 ? finalEquity / initial - 1 : 0;
+  const days = curve.length;
+  const annReturn =
+    days > 1 && finalEquity > 0
+      ? Math.pow(finalEquity / initial, 250 / days) - 1
+      : 0;
+  const wins = trades.filter((t) => t.pnl > 0);
+  const winRate = trades.length ? wins.length / trades.length : 0;
+  const grossWin = wins.reduce((s, t) => s + t.pnl, 0);
+  const grossLoss = trades
+    .filter((t) => t.pnl < 0)
+    .reduce((s, t) => s + Math.abs(t.pnl), 0);
+  const profitFactor =
+    grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : 0;
+  let peak = initial;
+  let maxDrawdown = 0;
+  const rets: number[] = [];
+  for (let i = 0; i < curve.length; i++) {
+    const eq = curve[i].equity;
+    if (eq > peak) peak = eq;
+    const dd = peak > 0 ? (peak - eq) / peak : 0;
+    if (dd > maxDrawdown) maxDrawdown = dd;
+    if (i > 0 && curve[i - 1].equity > 0)
+      rets.push(eq / curve[i - 1].equity - 1);
+  }
+  let sharpe = 0;
+  if (rets.length > 1) {
+    const mean = rets.reduce((s, x) => s + x, 0) / rets.length;
+    const varr =
+      rets.reduce((s, x) => s + (x - mean) * (x - mean), 0) /
+      (rets.length - 1);
+    const sd = Math.sqrt(varr);
+    sharpe = sd > 0 ? (mean / sd) * Math.sqrt(250) : 0;
+  }
+  return {
+    totalReturn,
+    annReturn,
+    winRate,
+    profitFactor,
+    maxDrawdown,
+    sharpe,
+    trades: trades.length,
+    finalEquity,
+    days,
+  };
+}
+
+export function runBacktest(
+  def: StrategyDef,
+  params: BtParams,
+  universe: { code: string; name: string }[],
+  klines: Map<string, KRow[]>,
+  dates: string[],
+  initial: number,
+): BtResult {
+  // 每股一行对齐到 dates 索引
+  const aligned = new Map<
+    string,
+    {
+      name: string;
+      byDate: Map<string, { row: KRow; idx: number }>;
+      rows: KRow[];
+      closes: number[];
+    }
+  >();
+  for (const s of universe) {
+    const rows = klines.get(s.code);
+    if (!rows || rows.length < 30) continue;
+    const byDate = new Map<string, { row: KRow; idx: number }>();
+    rows.forEach((row, idx) => byDate.set(row.date, { row, idx }));
+    aligned.set(s.code, {
+      name: s.name,
+      byDate,
+      rows,
+      closes: rows.map((x) => x.close),
+    });
+  }
+
+  let cash = initial;
+  const positions: OpenPos[] = [];
+  const trades: BtTrade[] = [];
+  const curve: { date: string; equity: number }[] = [];
+
+  const markEquity = (di: number): number => {
+    let eq = cash;
+    for (const p of positions) {
+      const a = aligned.get(p.code);
+      const date = dates[di];
+      const rec = a?.byDate.get(date);
+      eq += p.shares * (rec ? rec.row.close : p.buyPrice);
+    }
+    return eq;
+  };
+
+  for (let di = 0; di < dates.length; di++) {
+    const date = dates[di];
+
+    // ---- 卖出（先卖后买，释放资金）----
+    const stillOpen: OpenPos[] = [];
+    for (const p of positions) {
+      const a = aligned.get(p.code);
+      const rec = a?.byDate.get(date);
+      const holdDays = di - p.buyIdx; // 交易日索引差，T+1 要求 ≥1
+      if (!a || !rec) {
+        stillOpen.push(p); // 当日无数据（停牌等），继续持有
+        continue;
+      }
+      const row = rec.row;
+      const chgSinceBuy = (row.close - p.buyPrice) / p.buyPrice;
+      let sellPrice: number | null = null;
+      let reason = '';
+      if (holdDays >= def.exitDays) {
+        sellPrice = row.open > 0 ? row.open : row.close;
+        reason = '到期离场';
+      } else if (chgSinceBuy * 100 >= params.takeProfit) {
+        sellPrice = row.close;
+        reason = '止盈';
+      } else if (chgSinceBuy * 100 <= params.stopLoss) {
+        sellPrice = row.close;
+        reason = '止损';
+      } else if (holdDays >= params.maxHoldDays) {
+        sellPrice = row.close;
+        reason = '强平';
+      }
+      if (sellPrice != null && sellPrice > 0 && holdDays >= 1) {
+        const execPrice = sellFill(sellPrice, sellPrice * p.shares, COST_CFG);
+        const proceeds = execPrice * p.shares * (1 - FEE_SELL);
+        cash += proceeds;
+        const cost = p.buyPrice * p.shares;
+        const pnl = proceeds - cost;
+        trades.push({
+          code: p.code,
+          name: p.name,
+          buyDate: p.buyDate,
+          buyPrice: p.buyPrice,
+          sellDate: date,
+          sellPrice,
+          shares: p.shares,
+          pnl,
+          pnlPct: cost > 0 ? pnl / cost : 0,
+          reason,
+        });
+      } else {
+        stillOpen.push(p);
+      }
+    }
+    positions.length = 0;
+    positions.push(...stillOpen);
+
+    // ---- 买入 ----
+    if (di < dates.length - 1) {
+      const equity = markEquity(di);
+      const budget = equity * params.positionPct;
+      let buysToday = 0;
+      // leader 策略：全池候选取涨幅 Top1
+      const candidates: { code: string; chg: number }[] = [];
+      for (const [code, a] of aligned) {
+        if (positions.some((p) => p.code === code)) continue;
+        const rec = a.byDate.get(date);
+        if (!rec || rec.idx < 1) continue;
+        if (!entryOk(def.id, a.rows, a.closes, rec.idx, params)) continue;
+        const prev = a.rows[rec.idx - 1];
+        const chg =
+          prev.close > 0 ? (rec.row.close - prev.close) / prev.close : 0;
+        candidates.push({ code, chg });
+      }
+      candidates.sort((x, y) => y.chg - x.chg);
+      const maxBuys =
+        def.id === 'leader'
+          ? Math.min(1, params.maxDailyBuys)
+          : params.maxDailyBuys;
+      for (const c of candidates) {
+        if (positions.length >= params.maxPositions) break;
+        if (buysToday >= maxBuys) break;
+        const a = aligned.get(c.code);
+        const rec = a?.byDate.get(date);
+        if (!a || !rec) continue;
+        const px = rec.row.close;
+        if (!(px > 0)) continue;
+        const budgetNow = Math.min(budget, cash);
+        let shares = Math.floor(budgetNow / px / 100) * 100;
+        if (shares < 100) continue;
+        if (buyFill(px, shares * px, COST_CFG) * shares * (1 + FEE_BUY) > cash) {
+          shares = Math.floor(cash / (px * (1 + FEE_BUY)) / 100) * 100;
+          if (shares < 100) continue;
+        }
+        const execPrice = buyFill(px, shares * px, COST_CFG);
+        cash -= execPrice * shares * (1 + FEE_BUY);
+        positions.push({
+          code: c.code,
+          name: a.name,
+          buyIdx: di,
+          buyDate: date,
+          buyPrice: execPrice * (1 + FEE_BUY),
+          shares,
+        });
+        buysToday++;
+      }
+    }
+
+    curve.push({ date, equity: markEquity(di) });
+  }
+
+  return {
+    id: def.id,
+    name: def.name,
+    initial,
+    curve,
+    trades,
+    metrics: calcMetrics(curve, trades, initial),
+  };
+}
+
+/** 从 klines 提取区间内的并集交易日（升序） */
+export function collectDates(
+  klines: Map<string, KRow[]>,
+  rangeDays: number,
+): string[] {
+  const set = new Set<string>();
+  for (const rows of klines.values()) {
+    for (const r of rows) set.add(r.date);
+  }
+  const all = [...set].sort();
+  return rangeDays > 0 ? all.slice(-rangeDays) : all;
+}
+
+// ---------- 参数寻优 ----------
+
+export interface OptimizeGrid {
+  takeProfit?: number[];
+  stopLoss?: number[];
+  volRatioMin?: number[];
+}
+
+export interface OptimizeRow {
+  params: BtParams;
+  metrics: BtMetrics;
+}
+
+export const DEFAULT_GRID: OptimizeGrid = {
+  takeProfit: [2, 3, 4, 5],
+  stopLoss: [-1.5, -2, -2.5, -3],
+};
+
+export async function runOptimize(
+  def: StrategyDef,
+  base: BtParams,
+  universe: { code: string; name: string }[],
+  klines: Map<string, KRow[]>,
+  dates: string[],
+  initial: number,
+  grid: OptimizeGrid,
+  onProgress?: (done: number, total: number) => void,
+  isCancelled?: () => boolean,
+): Promise<OptimizeRow[]> {
+  const tps = grid.takeProfit?.length ? grid.takeProfit : [base.takeProfit];
+  const sls = grid.stopLoss?.length ? grid.stopLoss : [base.stopLoss];
+  const vrs = grid.volRatioMin?.length
+    ? grid.volRatioMin
+    : [base.volRatioMin];
+  const combos: BtParams[] = [];
+  for (const tp of tps)
+    for (const sl of sls)
+      for (const vr of vrs)
+        combos.push({ ...base, takeProfit: tp, stopLoss: sl, volRatioMin: vr });
+  const total = Math.min(combos.length, 36);
+  const out: OptimizeRow[] = [];
+  for (let i = 0; i < total; i++) {
+    if (isCancelled?.()) break;
+    const p = combos[i];
+    const r = runBacktest(def, p, universe, klines, dates, initial);
+    out.push({ params: p, metrics: r.metrics });
+    onProgress?.(i + 1, total);
+    // 让出主线程，保持进度条/取消按钮可响应
+    await new Promise((r2) => setTimeout(r2, 0));
+  }
+  // 按夏普排序，夏普并列时按收益率
+  out.sort((a, b) =>
+    b.metrics.sharpe !== a.metrics.sharpe
+      ? b.metrics.sharpe - a.metrics.sharpe
+      : b.metrics.totalReturn - a.metrics.totalReturn,
+  );
+  return out;
+}
+
+// ---------- 结果缓存 ----------
+
+export interface BtResultsCache {
+  savedAt: number;
+  poolId: string;
+  rangeKey: string;
+  initial: number;
+  results: BtResult[];
+}
+
+const keyOf = (user: string) => `bt_results_v1_${user}`;
+
+export function saveBtResults(user: string, cache: BtResultsCache): void {
+  try {
+    localStorage.setItem(keyOf(user), JSON.stringify(cache));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadBtResults(user: string): BtResultsCache | null {
+  try {
+    const raw = localStorage.getItem(keyOf(user));
+    if (!raw) return null;
+    const obj = JSON.parse(raw) as BtResultsCache;
+    if (!obj || !Array.isArray(obj.results)) return null;
+    return obj;
+  } catch {
+    return null;
+  }
+}

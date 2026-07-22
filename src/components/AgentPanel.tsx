@@ -16,6 +16,7 @@ import { fetchMoversAuto, fetchUlistQuotes } from '../lib/fundflow'
 import type { MoverRow } from '../lib/fundflow'
 import { fetchBatchQuotes } from '../lib/watchlist'
 import { MarketCloseSummary, NextDaySignals } from './MarketAnalysis'
+import { recordSnap } from '../lib/snapshot'
 import rawStocks from '../stocks.json'
 
 const STOCKS = rawStocks as { code: string; name: string }[]
@@ -206,6 +207,12 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
   }
 
   const v = account ? valueAgent(account, quotes, cfg, new Date()) : null
+
+  // 权益快照：估值变化时按交易日记录总权益（供「策略表现对比」净值曲线使用）
+  useEffect(() => {
+    if (v) recordSnap(`agent_equity_snap_v1_${user}`, v.total)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [v?.total, user])
 
   return (
     <div>
