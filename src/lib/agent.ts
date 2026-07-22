@@ -174,6 +174,16 @@ const hmStr = (d: Date) => fmtTime(d).slice(11, 16)
 const daysBetween = (a: string, b: string) =>
   Math.floor((new Date(b + 'T00:00:00').getTime() - new Date(a + 'T00:00:00').getTime()) / 86400000)
 
+// A股交易时段：周一至五 09:30-11:30 / 13:00-15:00
+// T+1 以「下一交易日开市」为界——过凌晨 0 点不等于可卖；盘后/夜间/周末不得成交。
+// （未含法定节假日：无交易日历数据源；节假日报价静止，信号分通常不会达标，残余风险可接受）
+export function inTradingSession(d: Date): boolean {
+  const day = d.getDay()
+  if (day === 0 || day === 6) return false
+  const hm = hmStr(d)
+  return (hm >= '09:30' && hm <= '11:30') || (hm >= '13:00' && hm < '15:00')
+}
+
 // —— 成交成本模型：滑点（bp）+ 冲击成本（bp/百万元），买入加价、卖出减价 ——
 export const slipBps = (amount: number, cfg: AgentConfig) =>
   cfg.slippageBps + cfg.impactBpsPerMillion * (amount / 1e6)
@@ -196,6 +206,9 @@ export function runAgentScan(acc: AgentAccount, movers: MoverRow[],
   const t = fmtTime(now)
   const today = dateStr(now)
   const events: AgentEvent[] = []
+  // 非交易时段不产出任何交易：T+1 以「下一交易日开市」为界（过 0 点不可卖），
+  // 且盘后/夜间报价静止，用旧价成交没有实际意义
+  if (!inTradingSession(now)) return { acc, events }
   let { cash, positions, trades, logs, prevClose } = acc
   let { t0Profit, t0Count, t0Wins } = acc
   positions = positions.map(p => ({ ...p })); trades = [...trades]; logs = [...logs]; prevClose = { ...prevClose }

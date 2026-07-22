@@ -9,7 +9,7 @@ import {
   loadAgentAccount, saveAgentAccount, resetAgentAccount,
   loadAgentConfig, saveAgentConfig, loadAgentRunning, saveAgentRunning,
   openAgentAccount, adjustAgentCash, runAgentScan, valueAgent, agentFmtTime,
-  MIN_SCAN_MS,
+  inTradingSession, MIN_SCAN_MS,
 } from '../lib/agent'
 import type { AgentAccount, AgentConfig, AgentVal, AgentTrade } from '../lib/agent'
 import { fetchMoversAuto, fetchUlistQuotes } from '../lib/fundflow'
@@ -62,6 +62,12 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
   const scan = useCallback(async (manual = false) => {
     const st = stateRef.current
     if (!st.account || scanBusy.current) return
+    // 非交易时段（夜间/周末/午休/盘后）：自动扫描直接跳过——不拉行情、不产生交易，
+    // 防止过 0 点被误判为「次日可卖」以及用静止报价成交
+    if (!manual && !inTradingSession(new Date())) {
+      setLastScan(agentFmtTime(new Date()).slice(11) + ' 非交易时段')
+      return
+    }
     scanBusy.current = true
     setScanning(true)
     try {
@@ -105,7 +111,9 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
         } else lastScanLogRef.current = now.getTime()
         persist(out)
         for (const e of events) showToast(e.text, e.kind === 'buy' ? 'info' : 'success')
-        if (manual && !events.length) showToast('本轮扫描无交易触发，详见AI日志')
+        if (manual && !events.length) {
+          showToast(inTradingSession(now) ? '本轮扫描无交易触发，详见AI日志' : '已刷新行情（非交易时段，AI 不会买卖，待下一交易日开盘恢复）')
+        }
       } else if (manual) {
         showToast('已手动刷新行情（AI暂停中，不会自动交易）')
       }
@@ -465,7 +473,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           </div>
 
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
-            AI基于公开行情信号（涨幅、量比、主力资金、换手率等）自动决策：合成 0-1 信号分，达标自动建仓；触发止盈/止损/持仓超时自动离场；对隔夜底仓可做 T+0 日内做T（现价较昨收涨幅达标高抛旧股，回落或尾盘 14:55 强制回补，卖旧买新不违反 T+1，做T盈亏摊薄成本价）。成交价已计入滑点与冲击成本（{cfg.slippageBps}bp + {cfg.impactBpsPerMillion}bp/百万元）及佣金万 2.5、卖出印花税 0.05%；决策频率 {fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}（行情数据源约 3 秒刷新一次，毫秒级频率下以最新可得报价决策）。操作记录与日志保存在你的浏览器本地（localStorage，按账号隔离）：记录≤500 条、日志≤300 条自动截断，高频扫描日志自动稀疏化，可用「清今天 / 清全部」一键清除。全部使用虚拟资金，仅为量化研究模拟，不构成投资建议。
+            AI基于公开行情信号（涨幅、量比、主力资金、换手率等）自动决策：合成 0-1 信号分，达标自动建仓；触发止盈/止损/持仓超时自动离场；对隔夜底仓可做 T+0 日内做T（现价较昨收涨幅达标高抛旧股，回落或尾盘 14:55 强制回补，卖旧买新不违反 T+1，做T盈亏摊薄成本价）。成交价已计入滑点与冲击成本（{cfg.slippageBps}bp + {cfg.impactBpsPerMillion}bp/百万元）及佣金万 2.5、卖出印花税 0.05%；决策频率 {fmtInterval(Math.max(cfg.scanIntervalMs, MIN_SCAN_MS))}（行情数据源约 3 秒刷新一次，毫秒级频率下以最新可得报价决策）。操作记录与日志保存在你的浏览器本地（localStorage，按账号隔离）：记录≤500 条、日志≤300 条自动截断，高频扫描日志自动稀疏化，可用「清今天 / 清全部」一键清除。自动交易严格限定在 A股交易时段（工作日 9:30–11:30、13:00–15:00），夜间/周末/盘后绝不成交（T+1 以「下一交易日开市」为界，而非过凌晨 0 点）。全部使用虚拟资金，仅为量化研究模拟，不构成投资建议。
           </p>
         </>
       )}
