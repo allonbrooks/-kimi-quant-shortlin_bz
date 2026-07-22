@@ -5,11 +5,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Bot, Play, Pause, Settings2, RotateCcw, PlusCircle, MinusCircle,
   ChevronDown, ChevronUp, ScanLine, X, Eraser, Trash2, Flame,
+  ShieldAlert, AlertTriangle,
 } from 'lucide-react'
 import {
   loadStratAccount, saveStratAccount, resetStratAccount,
   loadStratRunning, saveStratRunning, openStratAccount, adjustStratCash,
-  runStratScan, valueStrat,
+  runStratScan, valueStrat, evalStratRisk,
   loadStratAiCfg, saveStratAiCfg, DEFAULT_STRAT_AI_CFG,
 } from '../lib/stratEngine'
 import type { StratAccount, StratVal, StratTrade, StratMarket, StratAiCfg } from '../lib/stratEngine'
@@ -217,6 +218,8 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
   }
 
   const v = account ? valueStrat(account, quotes, new Date(), aiCfg.respectT1) : null
+  // 全局风控状态：与引擎闸门同一计算口径，每次评估刷新报价后重渲染即更新
+  const risk = account ? evalStratRisk(account, quotes, aiCfg, agentFmtTime(new Date()).slice(0, 10)) : null
 
   return (
     <div>
@@ -230,6 +233,21 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
             <span className={`h-1.5 w-1.5 rounded-full ${running ? 'animate-pulse bg-emerald-400' : 'bg-slate-500'}`} />
             {running ? (scanning ? '评估中…' : '运行中') : '已停止'}
           </span>
+          {/* 风控状态徽章：仅在触发时显示，悬停查看原因（未触发保持干净） */}
+          {risk?.circuitOn && (
+            <span
+              className="inline-flex animate-pulse items-center gap-1 rounded-full border border-red-500/50 bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-300"
+              title={`日内亏损熔断：今日盈亏 ¥${risk.dayPnl.toFixed(2)} 已触及熔断线 ¥${risk.circuitLine.toFixed(0)}（本金 ${aiCfg.dayLossCircuitPct}%）。当日停止所有新开仓，仅保留平仓与风控卖出；次日自动解除。`}>
+              <ShieldAlert size={11} /> 熔断中
+            </span>
+          )}
+          {risk?.ddPauseOn && (
+            <span
+              className="inline-flex animate-pulse items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300"
+              title={`账户回撤暂停：净值 ¥${risk.equity.toFixed(0)} 自高点 ¥${risk.peakEquity.toFixed(0)} 回撤 ${(risk.drawdown * 100).toFixed(1)}%，达到 ${aiCfg.drawdownPausePct}% 暂停线。所有策略暂停开仓（仅允许平仓），净值回升后自动恢复。`}>
+              <AlertTriangle size={11} /> 回撤暂停
+            </span>
+          )}
         </h2>
         {account && (
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">

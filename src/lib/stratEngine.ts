@@ -276,17 +276,10 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
   if (equity > peakEquity) peakEquity = +equity.toFixed(2)
 
   // —— 全局风控闸门（只拦开仓，不拦平仓；触发原因写入日志，每日去重）——
-  // a) 日内亏损熔断：当日（已实现卖出 + 持仓浮动较昨收）亏损达本金 X%
-  const todayRealized = trades.filter(x => x.action === '卖出' && x.pnl != null && x.time.slice(0, 10) === today)
-    .reduce((s, x) => s + (x.pnl ?? 0), 0)
-  const dayFloat = positions.reduce((s, p) => {
-    const px = mkt.quotes[p.code]?.price ?? p.cost
-    const pc = mkt.quotes[p.code]?.prevClose ?? prevClose[p.code] ?? p.cost
-    return s + p.shares * (px - pc)
-  }, 0)
-  const dayPnlNow = todayRealized + dayFloat
-  const circuitOn = aiCfg.dayLossCircuitPct > 0 && acc.initial > 0
-    && dayPnlNow <= -acc.initial * aiCfg.dayLossCircuitPct / 100
+  const risk = evalStratRisk(
+    { ...acc, cash, positions, trades, prevClose, peakEquity },
+    mkt.quotes, aiCfg, today)
+  const { dayPnl: dayPnlNow, circuitOn, ddPauseOn, drawdown } = risk
   if (circuitOn && emptyLogged.__circuit__ !== today) {
     emptyLogged.__circuit__ = today
     logs.push({
@@ -294,9 +287,6 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
       text: `日内亏损熔断：今日盈亏 ${dayPnlNow >= 0 ? '+' : ''}¥${dayPnlNow.toFixed(2)} 已达本金 ${aiCfg.dayLossCircuitPct}% 的熔断线（-¥${(acc.initial * aiCfg.dayLossCircuitPct / 100).toFixed(0)}），当日停止所有新开仓，仅保留平仓与风控卖出`,
     })
   }
-  // b) 账户回撤暂停：净值自历史高点回撤 X%
-  const drawdown = peakEquity > 0 ? 1 - equity / peakEquity : 0
-  const ddPauseOn = aiCfg.drawdownPausePct > 0 && drawdown * 100 >= aiCfg.drawdownPausePct
   if (ddPauseOn && emptyLogged.__drawdown__ !== today) {
     emptyLogged.__drawdown__ = today
     logs.push({
@@ -398,6 +388,41 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
   }
 
   return { acc: { ...acc, cash, positions, trades, logs, prevClose, dailyBuys, emptyLogged, peakEquity }, events }
+}
+
+// —— 全局风控状态（引擎闸门与 UI 头部徽章共用同一计算，保证口径一致）——
+export interface StratRiskState {
+  equity: number        // 当前净值（现金 + 持仓市值）
+  peakEquity: number    // 净值历史高点
+  dayPnl: number        // 今日盈亏（已实现卖出 + 持仓较昨收浮动）
+  circuitOn: boolean    // 日内亏损熔断触发中
+  circuitLine: number   // 熔断线金额（负数，0=未启用）
+  drawdown: number      // 当前回撤 0-1
+  ddPauseOn: boolean    // 回撤暂停触发中
+}
+export function evalStratRisk(acc: StratAccount,
+  quotes: Record<string, { price: number; prevClose?: number }>,
+  aiCfg: StratAiCfg, today: string): StratRiskState {
+  const equity = acc.cash + acc.positions.reduce((s, p) => s + p.shares * (quotes[p.code]?.price ?? p.cost), 0)
+  const peakEquity = Math.max(acc.peakEquity ?? acc.initial, equity)
+  const todayRealized = acc.trades.filter(x => x.action === '卖出' && x.pnl != null && x.time.slice(0, 10) === today)
+    .reduce((s, x) => s + (x.pnl ?? 0), 0)
+  const dayFloat = acc.positions.reduce((s, p) => {
+    const px = quotes[p.code]?.price ?? p.cost
+    const pc = quotes[p.code]?.prevClose ?? acc.prevClose[p.code] ?? p.cost
+    return s + p.shares * (px - pc)
+  }, 0)
+  const dayPnl = todayRealized + dayFloat
+  const circuitLine = aiCfg.dayLossCircuitPct > 0 && acc.initial > 0
+    ? -acc.initial * aiCfg.dayLossCircuitPct / 100 : 0
+  const drawdown = peakEquity > 0 ? Math.max(0, 1 - equity / peakEquity) : 0
+  return {
+    equity, peakEquity, dayPnl,
+    circuitOn: circuitLine < 0 && dayPnl <= circuitLine,
+    circuitLine,
+    drawdown,
+    ddPauseOn: aiCfg.drawdownPausePct > 0 && drawdown * 100 >= aiCfg.drawdownPausePct,
+  }
 }
 
 // —— 账户估值与统计 ——
