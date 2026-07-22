@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import data from './data.json'
 import stocks from './stocks.json'
 import { fetchLiveSignals, computeSignals, STRATEGY_WEIGHTS, resetKlineCache, type LiveSignal, type LiveData, type FactorBreakdown } from './lib/live'
-import { fetchQuote, loadWatchlist, saveWatchlist, fetchTrends, fetchDailyKline, fetchBatchQuotes, type WatchQuote } from './lib/watchlist'
+import { fetchQuote, loadWatchlist, saveWatchlist, fetchBatchQuotes, fetchBatchQuotesEx, type WatchQuote } from './lib/watchlist'
 import { POOLS, loadPool, savePool, fetchPoolStocks, type PoolId } from './lib/pools'
 import {
   loadMineCfg, saveMineCfg, fetchLiftCodes, fetchPredictCodes, applyMineFilter,
@@ -21,14 +21,21 @@ import AuthScreen from './components/AuthScreen'
 import AgentPanel from './components/AgentPanel'
 import StratPanel from './components/StratPanel'
 import ComparePanel from './components/ComparePanel'
+import StockDetail from './components/StockDetail'
+import AlertsCenter from './components/AlertsCenter'
+import CondOrderForm from './components/CondOrderForm'
 import { inTradingSession } from './lib/agent'
+import { recordSnap } from './lib/snapshot'
+import { loadAlerts, evalAlerts, notifyUser, unreadAlerts } from './lib/alerts'
+import { loadCondOrders, saveCondOrders, evalCondOrders, condDesc } from './lib/condorder'
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   BarChart, Bar, CartesianGrid, Legend, ReferenceLine,
 } from 'recharts'
 import {
   TrendingUp, TrendingDown, AlertTriangle, RefreshCw,
-  ShoppingCart, History, Info, Wifi, WifiOff, Wallet, Play, Repeat, Trash2, Radar, Newspaper, Star, X, ShieldAlert, Copy, CheckCircle2,
+  ShoppingCart, History, Info, Wifi, WifiOff, Wallet, Play, Repeat, Trash2, Radar, Newspaper, Star, X, ShieldAlert, CheckCircle2,
+  Bell, ListPlus,
 } from 'lucide-react'
 
 type BakedSignal = {
@@ -55,8 +62,10 @@ const STRATS = [
 ] as const
 type StratKey = typeof STRATS[number]['key']
 const pct = (v: number) => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(1)}%`
-// 成交记录来源标签：手动（自选买入/手动卖出）vs 调仓（信号建仓/调仓产生）
+// 成交记录来源标签：手动（自选买入/手动卖出）/ 条件单 vs 调仓（信号建仓/调仓产生）
 const tradeTag = (t: { action: string; detail: string }) => {
+  if (t.detail.startsWith('[条件单]') || t.action.startsWith('条件单'))
+    return <span title="条件单触发成交" className="shrink-0 rounded border border-violet-500/40 bg-violet-500/10 px-1 py-px text-[10px] text-violet-300">条件单</span>
   if (t.detail.startsWith('[自选]') || t.detail.includes('，回收'))
     return <span title="手动操作产生" className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1 py-px text-[10px] text-amber-300">手动</span>
   if (t.action === '买入' || t.action.includes('卖出'))
@@ -398,26 +407,6 @@ export default function App() {
   const [dlgInput, setDlgInput] = useState('')
   const [dlgInput2, setDlgInput2] = useState('')
 
-  // 复制到剪贴板（兼容非 HTTPS / iframe 环境）
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      return true
-    } catch {
-      try {
-        const ta = document.createElement('textarea')
-        ta.value = text
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        ta.focus(); ta.select()
-        const ok = document.execCommand('copy')
-        document.body.removeChild(ta)
-        return ok
-      } catch { return false }
-    }
-  }
-
   // 全局消息提示（antd message 风格：顶部居中，5秒消失）
   const [toast, setToast] = useState<{ msg: string; type: 'info' | 'success' } | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -427,11 +416,16 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 5000)
   }
 
-  // 持仓行情实时刷新（每60秒批量拉取最新价，驱动浮动盈亏实时变化）
+  // 持仓行情实时刷新（每60秒批量拉取最新价，驱动浮动盈亏实时变化；同时评估条件单触发）
   const [quoteAt, setQuoteAt] = useState('')
+  const accountRef = useRef(account)
+  accountRef.current = account
   useEffect(() => {
     if (!account || live.status !== 'done' || !Object.keys(live.prices).length) return
-    const codes = account.positions.map(p => p.code)
+    const codes = Array.from(new Set([
+      ...account.positions.map(p => p.code),
+      ...loadCondOrders(user ?? '').filter(o => o.status === 'pending').map(o => o.code),
+    ]))
     if (!codes.length) return
     let cancelled = false
     const tick = async () => {
@@ -449,12 +443,62 @@ export default function App() {
         return { ...prev, prices }
       })
       setQuoteAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+      // 条件单评估：仅交易时段触发成交（费率/T+1 与手动一致）
+      const acc = accountRef.current
+      if (acc && user && inTradingSession(new Date())) {
+        const qq: Record<string, { price: number }> = {}
+        for (const [c, p] of Object.entries(q)) qq[c] = { price: p }
+        const { acc: next, fills } = evalCondOrders(user, acc, qq, live.status === 'done' ? live.asOf : '', loadPaperT1(user))
+        if (fills.length) {
+          if (next !== acc) { saveAccount(user, next); setAccount(next) }
+          setCondOrders(loadCondOrders(user))
+          for (const f of fills) {
+            if (!notifyUser('条件单成交', f.text)) showToast(f.text, f.ok ? 'success' : 'info')
+          }
+        }
+      }
     }
     tick()
     const t = setInterval(tick, 60000)
     return () => { cancelled = true; clearInterval(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account, live.status, (live as any).asOf])
+  }, [account, live.status, (live as any).asOf, user])
+
+  // 盯盘提醒评估（每60秒）：报价类规则用腾讯批量报价，信号分类规则用当前信号榜
+  useEffect(() => {
+    if (!user) return
+    let cancelled = false
+    const tick = async () => {
+      const rules = loadAlerts(user).filter(r => r.enabled)
+      if (!rules.length) return
+      const codes = Array.from(new Set(rules.filter(r => r.kind !== 'score_gte').map(r => r.code)))
+      const quotes = codes.length ? await fetchBatchQuotesEx(codes) : {}
+      if (cancelled) return
+      const scores: Record<string, number> = {}
+      if (live.status === 'done') for (const s of live.signals) scores[s.code] = s.score
+      const fired = evalAlerts(user, quotes, scores)
+      if (cancelled || !fired.length) return
+      for (const f of fired) {
+        if (!notifyUser('盯盘提醒', f.text)) showToast(`提醒触发：${f.text}`)
+      }
+      setAlertUnread(unreadAlerts(user))
+    }
+    tick()
+    const t = setInterval(tick, 60000)
+    return () => { cancelled = true; clearInterval(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, live.status, (live as any).asOf])
+
+  // 盯盘提醒未读红点初始化
+  useEffect(() => { if (user) setAlertUnread(unreadAlerts(user)) }, [user])
+
+  // 模拟盘权益快照：估值变化时按交易日记录（供复盘报告/表现对比）
+  useEffect(() => {
+    if (!account || live.status !== 'done' || !user) return
+    const v = valueAccount(account, live.prices)
+    recordSnap(`paper_equity_snap_v1_${user}`, v.total)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, live, user])
 
   // 实时时钟（每秒更新）
   const [nowTime, setNowTime] = useState(new Date())
@@ -477,16 +521,24 @@ export default function App() {
   // 因子拆解弹窗
   const [focus, setFocus] = useState<FactorBreakdown | null>(null)
 
-  // 自选股走势图弹窗
-  const [chartStock, setChartStock] = useState<{ code: string; name: string } | null>(null)
-  const [chartTab, setChartTab] = useState<'min' | 'day'>('min')
-  const [chartData, setChartData] = useState<{ min: { time: string; price: number }[]; day: { time: string; price: number }[] }>({ min: [], day: [] })
-  const [chartLoading, setChartLoading] = useState(false)
-  const openChart = async (code: string, name: string) => {
-    setChartStock({ code, name }); setChartTab('min'); setChartLoading(true)
-    const [min, day] = await Promise.all([fetchTrends(code), fetchDailyKline(code)])
-    setChartData({ min, day }); setChartLoading(false)
+  // 个股详情弹窗（全站统一入口：任何 openChart 调用打开详情弹窗，含日K/分时/基本面/信号明细）
+  const [detailStock, setDetailStock] = useState<{ code: string; name: string } | null>(null)
+  const openChart = (code: string, name: string) => setDetailStock({ code, name })
+
+  // 盯盘提醒
+  const [alertsOpen, setAlertsOpen] = useState(false)
+  const [alertPrefill, setAlertPrefill] = useState<{ code: string; name: string } | null>(null)
+  const [alertUnread, setAlertUnread] = useState(0)
+  const openAlerts = (prefill?: { code: string; name: string }) => {
+    setAlertPrefill(prefill ?? null)
+    setAlertsOpen(true)
+    setAlertUnread(0)
   }
+
+  // 条件单（手动模拟盘）
+  const [condOrders, setCondOrders] = useState(() => (user ? loadCondOrders(user) : []))
+  const [condForm, setCondForm] = useState<{ code: string; name: string } | null>(null)
+  useEffect(() => { setCondOrders(user ? loadCondOrders(user) : []) }, [user])
 
   // 自选股
   const [watch, setWatch] = useState<string[]>([])
@@ -517,6 +569,11 @@ export default function App() {
   }
   const removeWatch = (c: string) => {
     const list = watch.filter(x => x !== c); setWatch(list); if (user) saveWatchlist(user, list)
+  }
+  // 供个股详情弹窗「加自选」按钮复用
+  const addWatchCode = (c: string) => {
+    if (watch.includes(c)) return
+    const list = [...watch, c]; setWatch(list); if (user) saveWatchlist(user, list)
   }
 
   // 财经快讯：2分钟自动刷新，支持加载更多
@@ -595,6 +652,16 @@ export default function App() {
             >
               <RefreshCw size={14} className={live.status === 'loading' ? 'animate-spin' : ''} />
               {live.status === 'loading' ? `更新中 ${live.done}/${live.total}` : '更新信号'}
+            </button>
+
+            <button onClick={() => openAlerts()} title="盯盘提醒管理"
+              className="relative flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-300 hover:border-blue-500 hover:text-blue-300">
+              <Bell size={14} />
+              {alertUnread > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                  {alertUnread > 9 ? '9+' : alertUnread}
+                </span>
+              )}
             </button>
 
             <span className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-300">
@@ -776,14 +843,22 @@ export default function App() {
                             {h.pnl >= 0 ? '+' : ''}¥{h.pnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ({pct(h.pnlPct)})
                           </td>
                           <td className="text-right">
-                            <button
-                              onClick={e => { e.stopPropagation(); handleSell(h.code, h.name, h.pnlPct) }}
-                              className={`rounded px-2 py-0.5 text-xs font-semibold ${
-                                h.pnlPct * 100 <= risk.stopLoss ? 'bg-emerald-500 text-white animate-pulse'
-                                : h.pnlPct * 100 >= risk.takeProfit ? 'bg-red-500 text-white'
-                                : 'border border-slate-600 text-slate-300 hover:bg-slate-700'}`}>
-                              {h.pnlPct * 100 <= risk.stopLoss ? '止损卖出' : h.pnlPct * 100 >= risk.takeProfit ? '止盈卖出' : '卖出'}
-                            </button>
+                            <span className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={e => { e.stopPropagation(); setCondForm({ code: h.code, name: h.name }) }}
+                                title="为该持仓新建条件单（止盈/止损/到价买卖）"
+                                className="rounded border border-slate-600 px-1.5 py-0.5 text-[10px] text-sky-300 hover:border-sky-500">
+                                条件单
+                              </button>
+                              <button
+                                onClick={e => { e.stopPropagation(); handleSell(h.code, h.name, h.pnlPct) }}
+                                className={`rounded px-2 py-0.5 text-xs font-semibold ${
+                                  h.pnlPct * 100 <= risk.stopLoss ? 'bg-emerald-500 text-white animate-pulse'
+                                  : h.pnlPct * 100 >= risk.takeProfit ? 'bg-red-500 text-white'
+                                  : 'border border-slate-600 text-slate-300 hover:bg-slate-700'}`}>
+                                {h.pnlPct * 100 <= risk.stopLoss ? '止损卖出' : h.pnlPct * 100 >= risk.takeProfit ? '止盈卖出' : '卖出'}
+                              </button>
+                            </span>
                           </td>
                         </tr>
                       ))}
@@ -793,6 +868,43 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
+
+                {/* 条件单（手动模拟盘）：待触发/已触发，交易时段内到价自动成交 */}
+                <details className="rounded-lg bg-slate-800/60 p-3 text-sm" open={condOrders.some(o => o.status === 'pending')}>
+                  <summary className="flex cursor-pointer items-center gap-2 text-slate-400">
+                    条件单（待触发 {condOrders.filter(o => o.status === 'pending').length} / 共 {condOrders.length}）
+                    <button onClick={e => { e.preventDefault(); setCondForm({ code: '', name: '' }) }}
+                      className="ml-auto flex items-center gap-1 rounded border border-sky-600 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-sky-500/10">
+                      <ListPlus size={11} /> 新建条件单
+                    </button>
+                  </summary>
+                  <div className="mt-2 space-y-1">
+                    {condOrders.length === 0 && (
+                      <p className="py-2 text-xs text-slate-500">暂无条件单。可在持仓行点「条件单」或此处新建；触发后自动按最新价成交并计入模拟盘（仅交易时段）。</p>
+                    )}
+                    {condOrders.map(o => (
+                      <div key={o.id} className={`flex items-center gap-2 rounded px-2 py-1 text-xs ${o.status === 'pending' ? 'bg-slate-700/35' : 'bg-slate-800/10 opacity-70'}`}>
+                        <span className={`shrink-0 rounded px-1 py-px text-[10px] ${
+                          o.status === 'pending' ? 'bg-sky-500/20 text-sky-300' : o.status === 'triggered' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-600/40 text-slate-400'}`}>
+                          {o.status === 'pending' ? '待触发' : o.status === 'triggered' ? '已成交' : '已作废'}
+                        </span>
+                        <span className="text-slate-300">{condDesc(o)}</span>
+                        {o.triggeredAt && <span className="text-[10px] text-slate-500">{o.triggeredAt.slice(5, 16)}{o.fillPrice ? ` @ ¥${o.fillPrice.toFixed(2)}` : ''}</span>}
+                        {o.note && <span className="text-[10px] text-amber-400/80">{o.note}</span>}
+                        {o.status === 'pending' && (
+                          <button onClick={() => {
+                              const next = loadCondOrders(user ?? '').map(x => x.id === o.id ? { ...x, status: 'cancelled' as const, note: '手动撤销' } : x)
+                              saveCondOrders(user ?? '', next); setCondOrders(next)
+                              showToast('条件单已撤销')
+                            }}
+                            className="ml-auto shrink-0 rounded border border-slate-600 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-amber-900/40 hover:text-amber-300">
+                            撤销
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </details>
 
                 {curve.length > 1 && (
                   <div className="equity-chart rounded-lg bg-slate-800/80 p-3">
@@ -834,8 +946,8 @@ export default function App() {
                           <span className="text-slate-500">{t.date}</span>
                           <span className={t.action === '买入' ? 'text-red-400' : t.action.includes('卖出') ? 'text-emerald-400' : 'text-slate-500'}>{t.action}</span>
                           {tradeTag(t)}
-                          <span className="text-slate-300">{t.detail.replace('[自选] ', '')}</span>
-                          {(t.action === '买入' || t.action.includes('卖出')) && (
+                          <span className="text-slate-300">{t.detail.replace('[自选] ', '').replace('[条件单] ', '')}</span>
+                          {(t.action.includes('买入') || t.action.includes('卖出')) && (
                             <button onClick={() => handleUndoTrade(i)} title="撤销此笔交易，回滚资金与持仓"
                               className="ml-auto shrink-0 rounded border border-slate-600 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-amber-900/40 hover:text-amber-300">
                               撤销
@@ -1204,14 +1316,25 @@ export default function App() {
                     title="点击查看因子拆解">
                     <td className="py-2 pr-3 text-slate-400">{i + 1}</td>
                     <td className="pr-3 text-slate-400">{g.code}</td>
-                    <td className="pr-3 font-medium">{g.name}</td>
+                    <td className="pr-3 font-medium">
+                      <button onClick={e => { e.stopPropagation(); openChart(g.code, g.name) }}
+                        className="text-slate-100 hover:text-blue-300 hover:underline" title="点击查看个股详情">
+                        {g.name}
+                      </button>
+                    </td>
                     <td className="pr-3 text-right">¥{g.price}</td>
                     <td className="pr-3 text-right text-red-300">{g.score}</td>
                     <td className="pr-3 text-right">¥{g.lotCost.toLocaleString()}</td>
                     <td className={`text-right text-xs ${posMap.has(g.code) || (!account && pickCodes.has(g.code)) ? 'text-red-400 font-semibold' : (account && pickCodes.has(g.code) ? 'text-sky-400 font-semibold' : 'text-slate-600')}`}>
-                      {account
-                        ? (posMap.has(g.code) ? `持有 ${posMap.get(g.code)}股` : (pickCodes.has(g.code) ? '建议买入' : '备选'))
-                        : (pickCodes.has(g.code) ? `持有 ${Math.floor(budget / (g.lotCost * 1.00025)) * 100}股` : (g.shares >= 100 ? '备选' : '资金不足'))}
+                      <span className="inline-flex items-center justify-end gap-1.5">
+                        <button onClick={e => { e.stopPropagation(); openAlerts({ code: g.code, name: g.name }) }}
+                          className="text-slate-500 hover:text-blue-300" title="设置盯盘提醒">
+                          <Bell size={13} />
+                        </button>
+                        {account
+                          ? (posMap.has(g.code) ? `持有 ${posMap.get(g.code)}股` : (pickCodes.has(g.code) ? '建议买入' : '备选'))
+                          : (pickCodes.has(g.code) ? `持有 ${Math.floor(budget / (g.lotCost * 1.00025)) * 100}股` : (g.shares >= 100 ? '备选' : '资金不足'))}
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -1286,52 +1409,41 @@ export default function App() {
           </div>
         )}
 
-        {/* Watchlist chart modal */}
-        {chartStock && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setChartStock(null)}>
-            <div className="w-full max-w-2xl rounded-2xl border border-slate-600 bg-slate-800 p-6" onClick={e => e.stopPropagation()}>
-              <div className="mb-4 flex items-center justify-between">
-                <h3 className="flex items-center gap-2 text-lg font-bold">{chartStock.name}
-                  <span className="text-sm font-normal text-slate-400">{chartStock.code}</span>
-                  <button
-                    onClick={async () => { const ok = await copyText(chartStock.code); if (ok) { showToast(`复制成功！${chartStock.code} 已复制到剪贴板，可 Ctrl+V 粘贴`, 'success') } else { showToast('复制失败，请手动选择代码复制') } }}
-                    className="flex items-center gap-1 rounded border border-slate-600 px-1.5 py-0.5 text-xs text-slate-400 hover:border-sky-500 hover:text-sky-400"
-                    title="复制股票代码">
-                    <Copy size={12} /> 复制
-                  </button>
-                </h3>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => setChartTab('min')}
-                    className={`rounded-lg px-3 py-1 text-xs font-semibold ${chartTab === 'min' ? 'bg-yellow-500 text-slate-900' : 'border border-slate-600 text-slate-300'}`}>分时</button>
-                  <button onClick={() => setChartTab('day')}
-                    className={`rounded-lg px-3 py-1 text-xs font-semibold ${chartTab === 'day' ? 'bg-yellow-500 text-slate-900' : 'border border-slate-600 text-slate-300'}`}>近60日</button>
-                  <button onClick={() => setChartStock(null)} className="ml-1 text-slate-400 hover:text-slate-200"><X size={18} /></button>
-                </div>
-              </div>
-              {chartLoading ? (
-                <p className="py-16 text-center text-sm text-slate-400">正在加载走势数据…</p>
-              ) : (() => {
-                const dd = chartTab === 'min' ? chartData.min : chartData.day
-                if (!dd.length) return <p className="py-16 text-center text-sm text-slate-400">暂无数据（非交易时段分时可能为空，可切换到"近60日"）</p>
-                const up = dd[dd.length - 1].price >= dd[0].price
-                return (
-                  <div className="h-72">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={dd}>
-                        <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
-                        <XAxis dataKey="time" tick={{ fontSize: 10, fill: '#94a3b8' }} minTickGap={chartTab === 'min' ? 50 : 12} />
-                        <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} domain={['auto', 'auto']} width={55}
-                          tickFormatter={(v: number) => v.toFixed(2)} />
-                        <Tooltip contentStyle={{ background: '#1e293b', border: '1px solid #475569', fontSize: 12 }}
-                          formatter={(val: number) => [`¥${val.toFixed(2)}`, chartTab === 'min' ? '分时价' : '收盘价']} />
-                        <Line type="monotone" dataKey="price" stroke={up ? '#f87171' : '#34d399'} dot={false} strokeWidth={1.8} />
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                )
-              })()}
-            </div>
-          </div>
+        {/* 个股详情弹窗（全站统一入口） */}
+        {detailStock && (
+          <StockDetail
+            code={detailStock.code}
+            name={detailStock.name}
+            factor={live.status === 'done' ? (live.factors[detailStock.code] ?? null) : null}
+            flow={[...flow.in, ...flow.out].find(f => f.code === detailStock.code) ?? null}
+            onClose={() => setDetailStock(null)}
+            onAddWatch={addWatchCode}
+            onOpenAlert={(code, name) => { setDetailStock(null); openAlerts({ code, name }) }}
+            onOpenCond={(code, name) => { setDetailStock(null); setCondForm({ code, name }) }}
+            showToast={showToast}
+          />
+        )}
+
+        {/* 盯盘提醒中心 */}
+        {alertsOpen && (
+          <AlertsCenter
+            user={user}
+            prefill={alertPrefill}
+            onClose={() => { setAlertsOpen(false); setAlertPrefill(null) }}
+            showToast={showToast}
+          />
+        )}
+
+        {/* 条件单创建表单 */}
+        {condForm && (
+          <CondOrderForm
+            user={user}
+            prefill={condForm.code ? condForm : null}
+            hasAccount={!!account}
+            onClose={() => setCondForm(null)}
+            onCreated={() => setCondOrders(loadCondOrders(user))}
+            showToast={showToast}
+          />
         )}
 
         {/* Factor breakdown modal */}
@@ -1448,7 +1560,13 @@ export default function App() {
                         <td className="pr-3 text-right">{q ? `¥${q.price}` : '…'}</td>
                         <td className={`pr-3 text-right ${q && q.pct >= 0 ? 'text-red-400' : 'text-emerald-400'}`}>{q ? pct(q.pct / 100) : '…'}</td>
                         <td className="pr-3 text-right">
-                          <button onClick={e => { e.stopPropagation(); removeWatch(c) }} className="text-slate-500 hover:text-rose-400"><X size={14} /></button>
+                          <span className="inline-flex items-center gap-2">
+                            <button onClick={e => { e.stopPropagation(); openAlerts({ code: c, name: q?.name ?? c }) }}
+                              className="text-slate-500 hover:text-blue-300" title="设置盯盘提醒">
+                              <Bell size={13} />
+                            </button>
+                            <button onClick={e => { e.stopPropagation(); removeWatch(c) }} className="text-slate-500 hover:text-rose-400"><X size={14} /></button>
+                          </span>
                         </td>
                       </tr>
                     )

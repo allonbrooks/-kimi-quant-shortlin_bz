@@ -59,6 +59,30 @@ export async function fetchBatchQuotes(codes: string[]): Promise<Record<string, 
   } catch { return {} }
 }
 
+// 批量实时报价（扩展版：带名称/涨跌幅/成交量，供盯盘提醒与个股详情使用）
+export interface QuoteEx { price: number; pct: number; name: string; vol: number }
+export async function fetchBatchQuotesEx(codes: string[]): Promise<Record<string, QuoteEx>> {
+  if (!codes.length) return {}
+  try {
+    const res = await loadQt(codes)
+    const out: Record<string, QuoteEx> = {}
+    codes.forEach(c => {
+      const raw = res[secOf(c)]
+      if (!raw) return
+      const p = raw.split('~')
+      const price = parseFloat(p[3])
+      if (!(price > 0)) return
+      out[c] = {
+        price,
+        pct: parseFloat(p[32]) || 0,
+        name: p[1] || c,
+        vol: parseFloat(p[6]) || 0, // 成交量（手）
+      }
+    })
+    return out
+  } catch { return {} }
+}
+
 function loadVar(url: string, varName: string, timeout = 15000): Promise<any> {
   return new Promise((resolve, reject) => {
     const script = document.createElement('script')

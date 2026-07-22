@@ -16,6 +16,7 @@ import { fetchMoversAuto, fetchUlistQuotes } from '../lib/fundflow'
 import type { MoverRow } from '../lib/fundflow'
 import { fetchBatchQuotes } from '../lib/watchlist'
 import { MarketCloseSummary, NextDaySignals } from './MarketAnalysis'
+import ReviewPanel from './ReviewPanel'
 import { recordSnap } from '../lib/snapshot'
 import rawStocks from '../stocks.json'
 
@@ -42,7 +43,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
   const [cfg, setCfg] = useState<AgentConfig>(() => loadAgentConfig(user))
   const [running, setRunning] = useState(() => loadAgentRunning(user))
   const [quotes, setQuotes] = useState<Record<string, { price: number; prevClose?: number }>>({})
-  const [tab, setTab] = useState<'trades' | 'logs' | 'close' | 'outlook'>('trades')
+  const [tab, setTab] = useState<'trades' | 'logs' | 'close' | 'outlook' | 'review'>('trades')
   const [logOpen, setLogOpen] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [lastScan, setLastScan] = useState('')
@@ -395,7 +396,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
           {/* 操作记录 / 日志 */}
           <div className="overflow-hidden rounded-lg border border-slate-700">
             <div className="flex items-center gap-1 bg-slate-800/70 px-3 py-2">
-              {([['trades', '操作记录'], ['logs', 'AI日志'], ['close', '今日大盘收盘总结'], ['outlook', '明日大盘信号']] as const).map(([k, label]) => (
+              {([['trades', '操作记录'], ['logs', 'AI日志'], ['close', '今日大盘收盘总结'], ['outlook', '明日大盘信号'], ['review', '每日复盘']] as const).map(([k, label]) => (
                 <button key={k} onClick={() => setTab(k)}
                   className={`rounded-md px-3 py-1 text-xs ${tab === k ? 'bg-blue-500 text-white' : 'text-slate-400 hover:text-slate-200'}`}>
                   {label}{k === 'trades' ? `（${account.trades.length}）` : k === 'logs' ? `（${account.logs.length}）` : ''}
@@ -483,6 +484,7 @@ export default function AgentPanel({ user, openChart, showToast, setDlg, setDlgI
             )}
             {tab === 'close' && <MarketCloseSummary account={account} val={v} />}
             {tab === 'outlook' && <NextDaySignals account={account} cfg={cfg} val={v} />}
+            {tab === 'review' && <ReviewPanel user={user} account={account} val={v} cfg={cfg} />}
           </div>
 
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
