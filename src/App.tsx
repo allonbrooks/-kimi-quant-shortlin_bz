@@ -7,7 +7,7 @@ import {
   loadAccount, saveAccount, resetAccount, openAccount, rebalance, adjustCash, sellPosition, addManualPosition,
   valueAccount, equityCurve, type PaperAccount,
 } from './lib/paper'
-import { fetchFundFlow, yi, type FundFlowItem } from './lib/fundflow'
+import { fetchFundFlowAuto, yi, type FundFlowItem } from './lib/fundflow'
 import { fetchNews, type NewsItem } from './lib/news'
 import { currentUser, logout } from './lib/auth'
 import AuthScreen from './components/AuthScreen'
@@ -258,14 +258,14 @@ export default function App() {
     })
   }
 
-  // 主力资金流向：60秒自动刷新
-  const [flow, setFlow] = useState<{ in: FundFlowItem[]; out: FundFlowItem[]; at: string; loading: boolean }>
-    ({ in: [], out: [], at: '', loading: true })
+  // 主力资金流向：60秒自动刷新（东财 → 新浪 多源回退）
+  const [flow, setFlow] = useState<{ in: FundFlowItem[]; out: FundFlowItem[]; at: string; loading: boolean; source: string }>
+    ({ in: [], out: [], at: '', loading: true, source: '' })
   const [flowTab, setFlowTab] = useState<'in' | 'out'>('in')
   const loadFlow = useCallback(async () => {
     try {
-      const [fi, fo] = await Promise.all([fetchFundFlow('in', 50), fetchFundFlow('out', 15)])
-      setFlow({ in: fi, out: fo, at: new Date().toLocaleTimeString('zh-CN'), loading: false })
+      const [fi, fo] = await Promise.all([fetchFundFlowAuto('in', 50), fetchFundFlowAuto('out', 15)])
+      setFlow({ in: fi.rows, out: fo.rows, at: new Date().toLocaleTimeString('zh-CN'), loading: false, source: fi.source })
     } catch {
       setFlow(prev => ({ ...prev, loading: false }))
     }
@@ -767,6 +767,7 @@ export default function App() {
             <h2 className="flex items-center gap-2 font-semibold text-violet-300">
               <Radar size={18} /> 大资金监控 · 主力资金{flowTab === 'in' ? '净流入' : '净流出'}排行
               <span className="rounded bg-violet-500/20 px-2 py-0.5 text-xs">每60秒自动刷新</span>
+              {flow.source && <span className="rounded bg-slate-700/60 px-2 py-0.5 text-xs text-slate-300">数据源：{flow.source}</span>}
             </h2>
             <div className="flex items-center gap-2 text-sm">
               <button onClick={() => setFlowTab('in')}

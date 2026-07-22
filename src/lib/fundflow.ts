@@ -50,6 +50,53 @@ export async function fetchFundFlow(flow: 'in' | 'out', count = 30): Promise<Fun
   throw new Error('资金流数据加载失败')
 }
 
+// —— 新浪财经资金流榜（JSONP，东财被网络拦截时的第二数据源） ——
+// 返回字段：symbol/name/trade/changeratio/turnover/r0_net(超大单净流入)/r0_ratio/netamount
+function sinaJsonp(api: string, timeout = 12000): Promise<any[]> {
+  return new Promise((resolve, reject) => {
+    const cb = `sina_${Math.random().toString(36).slice(2)}`
+    const w = window as any
+    w.IO = w.IO || {}
+    w.IO.XSRV2 = w.IO.XSRV2 || {}
+    w.IO.XSRV2.CallbackList = w.IO.XSRV2.CallbackList || {}
+    const script = document.createElement('script')
+    const cleanup = () => { clearTimeout(timer); delete w.IO.XSRV2.CallbackList[cb]; script.remove() }
+    const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')) }, timeout)
+    w.IO.XSRV2.CallbackList[cb] = (data: any) => { cleanup(); resolve(data) }
+    script.src = `https://vip.stock.finance.sina.com.cn/quotes_service/api/jsonp_v2.php/IO.XSRV2.CallbackList%5B'${cb}'%5D/${api}`
+    script.onerror = () => { cleanup(); reject(new Error('network')) }
+    document.head.appendChild(script)
+  })
+}
+
+async function fetchFundFlowSina(flow: 'in' | 'out', count = 30): Promise<FundFlowItem[]> {
+  // r0_net = 超大单净流入；新浪不区分超大/大单分项，bigNet 置 0
+  const asc = flow === 'in' ? '0' : '1'
+  const list = await sinaJsonp(
+    `MoneyFlow.ssl_bkzj_ssggzj?page=1&num=${count}&sort=r0_net&asc=${asc}&bankuai=&shangzhengm=`)
+  if (!Array.isArray(list) || !list.length) throw new Error('empty')
+  return list.map((it: any) => ({
+    code: String(it.symbol || '').slice(2),
+    name: String(it.name || ''),
+    price: Number(it.trade) || 0,
+    pct: (Number(it.changeratio) || 0) * 100,
+    mainNet: Number(it.r0_net) || 0,
+    mainPct: (Number(it.r0_ratio) || 0) * 100,
+    superNet: Number(it.r0_net) || 0,
+    bigNet: 0,
+  }))
+}
+
+// 多源回退：东财（双令牌）→ 新浪财经
+export async function fetchFundFlowAuto(flow: 'in' | 'out', count = 30): Promise<{ rows: FundFlowItem[]; source: string }> {
+  try {
+    const rows = await fetchFundFlow(flow, count)
+    return { rows, source: '东方财富' }
+  } catch { /* 东财不可达时走新浪 */ }
+  const rows = await fetchFundFlowSina(flow, count)
+  return { rows, source: '新浪财经' }
+}
+
 export const yi = (v: number) => `${v >= 0 ? '+' : ''}${(v / 1e8).toFixed(2)}亿`
 
 // —— 以下为 AI超短线模块的数据接口 ——
