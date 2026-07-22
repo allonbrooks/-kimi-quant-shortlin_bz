@@ -170,9 +170,13 @@ export function undoTrade(acc: PaperAccount, index: number,
     positions = positions.filter((_, j) => j !== i)
     cash = +(cash + shares * price * (1 + FEE_BUY)).toFixed(2)
   } else if (t.action.includes('卖出')) {
-    const m = t.detail.match(/^(.+?) (\d+)股 @ ¥[\d.]+，回收 ¥([\d.]+)/)
+    // 手动卖出带「，回收 ¥X」后缀；调仓卖出只有「名称 股数 @ ¥价」，需按成交价回算回款（费率与卖出一致）
+    const m = t.detail.match(/^(.+?) (\d+)股 @ ¥([\d.]+)(?:，回收 ¥([\d.]+))?/)
     if (!m) return { error: '无法解析该笔卖出记录' }
-    const [, name, shares, proceeds] = m
+    const [, name, shares, px, proceedsStr] = m
+    const proceeds = proceedsStr
+      ? +proceedsStr
+      : +(+shares * +px * (1 - FEE_SELL)).toFixed(2)
     if (positions.some(p => p.name === name)) return { error: `当前已持有「${name}」，无法恢复卖出前的持仓` }
     const next = +(cash - +proceeds).toFixed(2)
     if (next < 0) return { error: '撤销后可用资金将为负（资金已被后续交易占用），请先撤销后续交易' }
