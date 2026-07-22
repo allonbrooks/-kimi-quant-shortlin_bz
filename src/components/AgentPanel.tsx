@@ -617,35 +617,19 @@ function SettingsModal({ cfg, onSave, onClose }: {
 }
 
 // —— 统计卡明细弹窗：累计收益 / 今日盈亏 / 做T收益 / 交易笔数 ——
-function StatDetailModal({ kind, account, v, onClose }: {
-  kind: 'pnl' | 'dayPnl' | 't0' | 'trades'
-  account: AgentAccount
-  v: AgentVal
-  onClose: () => void
-}) {
-  const today = new Date()
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
-  const sells = account.trades.filter(x => x.action === '卖出' && x.pnl != null)
-  const todaySells = sells.filter(x => x.time.slice(0, 10) === todayStr)
-  const todayT0 = account.trades.filter(x => x.action === '买入' && x.pnl != null && x.time.slice(0, 10) === todayStr)
-  const t0Trades = account.trades.filter(x => x.reason.includes('做T'))
-  const totalFees = account.trades.reduce((s, x) => s + x.fee, 0)
-  const floatSum = v.holdings.reduce((s, h) => s + h.pnl, 0)
-  const realizedSum = sells.reduce((s, x) => s + (x.pnl ?? 0), 0)
-  const dayFloatSum = v.holdings.reduce((s, h) => s + h.dayPnl, 0)
-  const todayRealizedSum = todaySells.reduce((s, x) => s + (x.pnl ?? 0), 0)
-  const todayT0Sum = todayT0.reduce((s, x) => s + (x.pnl ?? 0), 0)
-
-  const titles: Record<string, string> = { pnl: '累计收益明细', dayPnl: '今日盈亏明细', t0: '做T收益明细', trades: '交易笔数明细' }
-
-  const SumRow = ({ label, value, strong }: { label: string; value: number; strong?: boolean }) => (
+// 注意：SumRow / TradeTable 必须在模块级定义——若定义在组件内部，每次行情刷新重渲染都会
+// 产生新组件类型，导致 React 卸载重建滚动容器，滚动条被重置回顶部
+function SumRow({ label, value, strong }: { label: string; value: number; strong?: boolean }) {
+  return (
     <div className={`flex items-center justify-between px-3 py-1.5 ${strong ? 'bg-slate-700/50 font-semibold' : ''}`}>
       <span className="text-xs text-slate-400">{label}</span>
       <span className={`text-sm ${pnlCls(value)}`}>{value >= 0 ? '+' : ''}{money(value)}</span>
     </div>
   )
+}
 
-  const TradeTable = ({ rows, showPnl }: { rows: AgentTrade[]; showPnl?: boolean }) => (
+function TradeTable({ rows, showPnl }: { rows: AgentTrade[]; showPnl?: boolean }) {
+  return (
     <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-700">
       <table className="w-full text-xs">
         <thead className="sticky top-0 bg-slate-800">
@@ -674,6 +658,28 @@ function StatDetailModal({ kind, account, v, onClose }: {
       </table>
     </div>
   )
+}
+
+function StatDetailModal({ kind, account, v, onClose }: {
+  kind: 'pnl' | 'dayPnl' | 't0' | 'trades'
+  account: AgentAccount
+  v: AgentVal
+  onClose: () => void
+}) {
+  const today = new Date()
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  const sells = account.trades.filter(x => x.action === '卖出' && x.pnl != null)
+  const todaySells = sells.filter(x => x.time.slice(0, 10) === todayStr)
+  const todayT0 = account.trades.filter(x => x.action === '买入' && x.pnl != null && x.time.slice(0, 10) === todayStr)
+  const t0Trades = account.trades.filter(x => x.reason.includes('做T'))
+  const totalFees = account.trades.reduce((s, x) => s + x.fee, 0)
+  const floatSum = v.holdings.reduce((s, h) => s + h.pnl, 0)
+  const realizedSum = sells.reduce((s, x) => s + (x.pnl ?? 0), 0)
+  const dayFloatSum = v.holdings.reduce((s, h) => s + h.dayPnl, 0)
+  const todayRealizedSum = todaySells.reduce((s, x) => s + (x.pnl ?? 0), 0)
+  const todayT0Sum = todayT0.reduce((s, x) => s + (x.pnl ?? 0), 0)
+
+  const titles: Record<string, string> = { pnl: '累计收益明细', dayPnl: '今日盈亏明细', t0: '做T收益明细', trades: '交易笔数明细' }
 
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
