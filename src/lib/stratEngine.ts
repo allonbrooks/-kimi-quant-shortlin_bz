@@ -8,6 +8,7 @@ import {
 import type { LiveSignal } from './live'
 import type { StrategyDef, StrategyParams } from './strategies'
 import { STRATEGY_MAP } from './strategies'
+import { tradingDaysBetween } from './calendar'
 
 // 成本模型默认值（可被 AI 参数设置覆盖）
 const BASE_COST_CFG = { ...DEFAULT_CFG }
@@ -150,8 +151,7 @@ export interface StratEvent { kind: 'buy' | 'sell'; text: string }
 const dateStr = (d: Date) => agentFmtTime(d).slice(0, 10)
 const hmStr = (d: Date) => agentFmtTime(d).slice(11, 16)
 const inWindow = (hm: string, w: [string, string]) => hm >= w[0] && hm <= w[1]
-const daysBetween = (a: string, b: string) =>
-  Math.floor((new Date(b + 'T00:00:00').getTime() - new Date(a + 'T00:00:00').getTime()) / 86400000)
+const daysBetween = (a: string, b: string) => tradingDaysBetween(a, b) // 持有天数按交易日计（法定节假日以交易所公告为准）
 
 // 历史收盘价（不含今日，升序）——用于均线/新高/连阴计算，避免把盘中价混入历史
 function histCloses(mkt: StratMarket, code: string, today: string): number[] {

@@ -28,6 +28,9 @@ const LOOKBACK = 130
 
 let klineCache: Map<string, Map<string, [number, number]>> | null = null
 
+// 切换股票池后调用：清空 K 线缓存，下次 ensureKlines 按新池重新下载
+export function resetKlineCache() { klineCache = null }
+
 const secOf = (code: string) => `${code.startsWith('6') ? 'sh' : 'sz'}${code}`
 
 // 腾讯接口用 _var=xxx 返回 "xxx={json}"，通过 script 标签加载后读取全局变量

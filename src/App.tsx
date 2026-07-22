@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import data from './data.json'
 import stocks from './stocks.json'
-import { fetchLiveSignals, computeSignals, STRATEGY_WEIGHTS, type LiveSignal, type LiveData, type FactorBreakdown } from './lib/live'
+import { fetchLiveSignals, computeSignals, STRATEGY_WEIGHTS, resetKlineCache, type LiveSignal, type LiveData, type FactorBreakdown } from './lib/live'
 import { fetchQuote, loadWatchlist, saveWatchlist, fetchTrends, fetchDailyKline, fetchBatchQuotes, type WatchQuote } from './lib/watchlist'
+import { POOLS, loadPool, savePool, fetchPoolStocks, type PoolId } from './lib/pools'
+import {
+  loadMineCfg, saveMineCfg, fetchLiftCodes, fetchPredictCodes, applyMineFilter,
+  HOLDER_REDUCE_AVAILABLE, type MineCfg,
+} from './lib/minefield'
+import { prevTradingDay, tradingDaysBetween, calDateStr } from './lib/calendar'
+import { SectorHotspot, NorthPanel, LhbPanel } from './components/FlowTabs'
 import {
   loadAccount, saveAccount, resetAccount, openAccount, rebalance, adjustCash, sellPosition, addManualPosition,
   valueAccount, equityCurve, loadPaperT1, savePaperT1, undoTrade, type PaperAccount,
@@ -55,7 +62,7 @@ const tradeTag = (t: { action: string; detail: string }) => {
     return <span title="按信号建仓/调仓产生" className="shrink-0 rounded border border-sky-500/40 bg-sky-500/10 px-1 py-px text-[10px] text-sky-300">调仓</span>
   return null
 }
-const cacheKey = (st: string) => `live_signals_v1_${st}`
+const cacheKey = (st: string, pool: PoolId) => `live_signals_v2_${pool}_${st}`
 const stratKey = (u: string | null) => `strategy_${u ?? 'guest'}`
 const loadStrat = (): StratKey0 => {
   try { return (localStorage.getItem(stratKey(currentUser())) as StratKey0) || 'balanced' } catch { return 'balanced' }
@@ -100,9 +107,20 @@ function NHoldInput({ value, onCommit }: { value: number; onCommit: (n: number) 
 }
 
 export default function App() {
+  // 当前登录用户（未登录则显示登录/注册页）
+  const [user, setUser] = useState<string | null>(() => currentUser())
+
+  // 股票池（按用户隔离持久化；初始为沪深300内置清单，其他池异步加载成分）
+  const [pool, setPool] = useState<PoolId>(() => loadPool(currentUser()))
+  const [poolLoading, setPoolLoading] = useState(false)
+  const [poolStocks, setPoolStocks] = useState<{ code: string; name: string }[]>(
+    () => (loadPool(currentUser()) === 'hs300' ? (stocks as { code: string; name: string }[]) : []))
+  const stocksRef = useRef(poolStocks)
+  stocksRef.current = poolStocks
+
   const [live, setLive] = useState<LiveState>(() => {
     try {
-      const cached = localStorage.getItem(cacheKey(loadStrat()))
+      const cached = localStorage.getItem(cacheKey(loadStrat(), loadPool(currentUser())))
       if (cached) {
         const p = JSON.parse(cached)
         if (p?.signals?.length) return { status: 'done', asOf: p.asOf, signals: p.signals, prices: {}, factors: {} }
@@ -114,20 +132,23 @@ export default function App() {
   const [strat, setStrat] = useState<StratKey>(() => loadStrat())
 
   const refresh = useCallback(async (weights = STRATEGY_WEIGHTS[strat]) => {
-    setLive({ status: 'loading', done: 0, total: stocks.length })
+    const list = stocksRef.current
+    if (!list.length) return
+    setLive({ status: 'loading', done: 0, total: list.length })
     try {
       const r = await fetchLiveSignals(
-        stocks as { code: string; name: string }[],
+        list,
         (done, total) => setLive(prev => prev.status === 'loading' ? { status: 'loading', done, total } : prev),
         weights,
       )
-      localStorage.setItem(cacheKey(strat), JSON.stringify({ asOf: r.asOf, signals: r.signals, cachedAt: Date.now() }))
+      localStorage.setItem(cacheKey(strat, pool), JSON.stringify({ asOf: r.asOf, signals: r.signals, cachedAt: Date.now() }))
       setLive({ status: 'done', ...r })
       showToast(`更新完成 ✓ 信号已按「${STRATS.find(x => x.key === strat)?.name}」重算，数据截至 ${r.asOf}`, 'success')
     } catch (e: any) {
       setLive({ status: 'error', message: e?.message ?? '未知错误' })
     }
-  }, [strat])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [strat, pool])
 
   // 切换策略：K线已缓存则即时重算信号，无需重新下载
   const switchStrat = (k: StratKey) => {
@@ -135,16 +156,38 @@ export default function App() {
     try { localStorage.setItem(stratKey(user), k) } catch { /* ignore */ }
     const w = STRATEGY_WEIGHTS[k]
     try {
-      const r = computeSignals(stocks as { code: string; name: string }[], w)
-      localStorage.setItem(cacheKey(k), JSON.stringify({ asOf: r.asOf, signals: r.signals, cachedAt: Date.now() }))
+      const r = computeSignals(stocksRef.current, w)
+      localStorage.setItem(cacheKey(k, pool), JSON.stringify({ asOf: r.asOf, signals: r.signals, cachedAt: Date.now() }))
       setLive({ status: 'done', ...r })
     } catch {
       refresh(w)
     }
   }
 
-  // 当前登录用户（未登录则显示登录/注册页）
-  const [user, setUser] = useState<string | null>(() => currentUser())
+  // 股票池加载/切换：拉成分 → 清K线缓存 → 重算信号（模拟盘、AI模块随之联动）
+  const poolFirstRun = useRef(true)
+  useEffect(() => {
+    if (!user) return
+    let cancelled = false
+    const first = poolFirstRun.current
+    poolFirstRun.current = false
+    setPoolLoading(true)
+    fetchPoolStocks(pool, user)
+      .then(list => {
+        if (cancelled) return
+        stocksRef.current = list
+        setPoolStocks(list)
+        resetKlineCache()
+        if (!first) setLive({ status: 'idle' }) // 非首次：触发自动刷新效果按新池重算
+      })
+      .catch(e => {
+        if (cancelled) return
+        showToast(`股票池「${POOLS.find(p => p.id === pool)?.name}」加载失败：${e?.message ?? '未知错误'}，仍使用当前股票池`)
+      })
+      .finally(() => { if (!cancelled) setPoolLoading(false) })
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pool, user])
 
   // 模拟盘账户（按用户隔离存储）
   const [account, setAccount] = useState<PaperAccount | null>(null)
@@ -154,8 +197,10 @@ export default function App() {
     setPaperT1(user ? loadPaperT1(user) : true)
     const st = loadStrat()
     setStrat(st)
+    setPool(loadPool(user))
+    setMineCfg(loadMineCfg(user))
     try {
-      const cached = localStorage.getItem(cacheKey(st))
+      const cached = localStorage.getItem(cacheKey(st, loadPool(user)))
       if (cached) {
         const p = JSON.parse(cached)
         if (p?.signals?.length) setLive({ status: 'done', asOf: p.asOf, signals: p.signals, prices: {}, factors: {} })
@@ -163,16 +208,37 @@ export default function App() {
     } catch { /* ignore */ }
   }, [user])
 
-  // 自动更新：无缓存 / 缓存过期 / 缓存无价格数据（如切换账号后）时，自动拉取
-  const todayStr = new Date().toISOString().slice(0, 10)
+  // 自动更新：无缓存 / 缓存过期 / 缓存无价格数据（如切换账号后）时，自动拉取（需股票池就绪）
+  const todayStr = calDateStr(new Date())
   useEffect(() => {
+    if (!poolStocks.length) return
     const noPrices = live.status === 'done' && Object.keys(live.prices).length === 0
     const needRefresh = live.status !== 'done' || live.asOf < todayStr || noPrices
     if (needRefresh && live.status !== 'loading' && live.status !== 'error') refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live.status, (live as any).asOf, user])
+  }, [live.status, (live as any).asOf, user, poolStocks])
 
   const hasPrices = live.status === 'done' && Object.keys(live.prices).length > 0
+
+  // —— 基本面排雷（开关按用户持久化；解禁/业绩预告数据按日缓存，失败时对应过滤不生效）——
+  const [mineCfg, setMineCfg] = useState<MineCfg>(() => loadMineCfg(currentUser()))
+  const [liftCodes, setLiftCodes] = useState<Set<string>>(new Set())
+  const [predictCodes, setPredictCodes] = useState<Set<string>>(new Set())
+  const [mineErr, setMineErr] = useState('')
+  useEffect(() => {
+    if (mineCfg.lift && liftCodes.size === 0) {
+      fetchLiftCodes().then(setLiftCodes).catch(() => setMineErr('解禁'))
+    }
+    if (mineCfg.predict && predictCodes.size === 0) {
+      fetchPredictCodes().then(setPredictCodes).catch(() => setMineErr('业绩预告'))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mineCfg.lift, mineCfg.predict])
+  const toggleMine = (k: keyof MineCfg) => {
+    const next = { ...mineCfg, [k]: !mineCfg[k] }
+    setMineCfg(next)
+    saveMineCfg(user, next)
+  }
 
   const [startCapital, setStartCapital] = useState('10000')
   const [nHold, setNHold] = useState<number>(() => {
@@ -189,7 +255,7 @@ export default function App() {
     if (live.status !== 'done' || !hasPrices) return
     const amount = Math.max(0, Math.floor(Number(startCapital) || 0))
     if (amount < 1000) { showToast('模拟本金至少 ¥1,000'); return }
-    const acc = openAccount(live.signals, live.asOf, amount, strat, nHold)
+    const acc = openAccount(signals, live.asOf, amount, strat, nHold)
     if (user) saveAccount(user, acc); setAccount(acc)
   }
   const handleAdjust = () => {
@@ -212,7 +278,7 @@ export default function App() {
   }
   const handleRebalance = () => {
     if (!account || live.status !== 'done' || !hasPrices) return
-    const acc = rebalance(account, live.signals, live.asOf, live.prices, strat, nHold, paperT1)
+    const acc = rebalance(account, signals, live.asOf, live.prices, strat, nHold, paperT1)
     if (user) saveAccount(user, acc); setAccount(acc)
   }
   const handleAddManual = () => {
@@ -300,7 +366,7 @@ export default function App() {
   // 主力资金流向：60秒自动刷新（东财 → 新浪 多源回退）
   const [flow, setFlow] = useState<{ in: FundFlowItem[]; out: FundFlowItem[]; at: string; loading: boolean; source: string }>
     ({ in: [], out: [], at: '', loading: true, source: '' })
-  const [flowTab, setFlowTab] = useState<'in' | 'out'>('in')
+  const [flowTab, setFlowTab] = useState<'in' | 'out' | 'sector' | 'north' | 'lhb'>('in')
   const loadFlow = useCallback(async () => {
     try {
       const [fi, fo] = await Promise.all([fetchFundFlowAuto('in', 50), fetchFundFlowAuto('out', 15)])
@@ -396,12 +462,9 @@ export default function App() {
     return () => clearInterval(t)
   }, [])
 
-  // 本月最后一个交易日（按最后工作日估算，未扣法定节假日）
+  // 本月最后一个交易日（用交易日历回推，法定节假日以交易所公告为准）
   const y = nowTime.getFullYear(), mo = nowTime.getMonth()
-  let lastTradeDay = new Date(y, mo + 1, 0)
-  while (lastTradeDay.getDay() === 0 || lastTradeDay.getDay() === 6) {
-    lastTradeDay = new Date(lastTradeDay.getTime() - 86400000)
-  }
+  const lastTradeDay = prevTradingDay(new Date(y, mo + 1, 0))
   const weekCN = ['日', '一', '二', '三', '四', '五', '六'][lastTradeDay.getDay()]
   const lastTradeStr = `${lastTradeDay.getMonth() + 1}月${lastTradeDay.getDate()}日（周${weekCN}）`
 
@@ -476,7 +539,10 @@ export default function App() {
   }, [loadNews])
 
   const isLive = live.status === 'done'
-  const signals: BakedSignal[] = isLive ? live.signals : d.signals
+  // 排雷过滤：ST/退市、近30天解禁、业绩预亏预降（默认过滤并显示被过滤数量）
+  const rawSignals: BakedSignal[] = isLive ? live.signals : d.signals
+  const mine = applyMineFilter(rawSignals, mineCfg, liftCodes, predictCodes)
+  const signals = mine.list
   const dataDate = isLive ? live.asOf : d.asOf
   // 当前策略的回测数据
   const s = d.strategies[strat].summary as Record<string, number>
@@ -505,10 +571,18 @@ export default function App() {
           <div>
             <h1 className="text-2xl font-bold">多因子选股信号面板</h1>
             <p className="text-sm text-slate-400 mt-1">
-              沪深300池 · 反转+动量+低波动+低成交量 · 月度调仓 · 本金 ¥{effectiveCapital.toLocaleString()}
+              {POOLS.find(p => p.id === pool)?.name}池{poolLoading ? '（加载成分中…）' : `（${poolStocks.length}只）`} · 反转+动量+低波动+低成交量 · 月度调仓 · 本金 ¥{effectiveCapital.toLocaleString()}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            <select
+              value={pool}
+              onChange={e => { const p = e.target.value as PoolId; setPool(p); savePool(user, p) }}
+              disabled={poolLoading || live.status === 'loading'}
+              title={POOLS.find(p => p.id === pool)?.desc}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-sm text-slate-300 outline-none focus:border-red-500 disabled:opacity-50">
+              {POOLS.map(p => <option key={p.id} value={p.id} title={p.desc}>{p.name}池</option>)}
+            </select>
             <span className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-300">
               {isLive ? <Wifi size={14} className="text-emerald-400" /> : <WifiOff size={14} className="text-slate-500" />}
               {isLive ? `实时数据 ${live.asOf}` : `历史快照 ${d.asOf}`}
@@ -635,8 +709,8 @@ export default function App() {
             const v = valueAccount(account, live.prices)
             const curve = equityCurve(account, live.prices)
             const dayPnl = curve.length >= 2 ? curve[curve.length - 1].equity - curve[curve.length - 2].equity : 0
-            // 已运行天数：按自然日从今天算起（含起始日），而非信号数据日期 asOf
-            const days = Math.max(1, Math.floor((Date.now() - Date.parse(account.startDate)) / 86400000) + 1)
+            // 已运行天数：按交易日从今天算起（含起始日），法定节假日以交易所公告为准
+            const days = Math.max(1, tradingDaysBetween(account.startDate.slice(0, 10), todayStr) + 1)
             return (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
@@ -849,23 +923,24 @@ export default function App() {
         <section className="rounded-xl border border-violet-500/40 bg-violet-500/10 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h2 className="flex items-center gap-2 font-semibold text-violet-300">
-              <Radar size={18} /> 大资金监控 · 主力资金{flowTab === 'in' ? '净流入' : '净流出'}排行
-              <span className="rounded bg-violet-500/20 px-2 py-0.5 text-xs">每60秒自动刷新</span>
-              {flow.source && <span className="rounded bg-slate-700/60 px-2 py-0.5 text-xs text-slate-300">数据源：{flow.source}</span>}
+              <Radar size={18} /> 大资金监控 · {{ in: '主力资金净流入排行', out: '主力资金净流出排行', sector: '板块热点', north: '北向资金', lhb: '龙虎榜' }[flowTab]}
+              {(flowTab === 'in' || flowTab === 'out') && <span className="rounded bg-violet-500/20 px-2 py-0.5 text-xs">每60秒自动刷新</span>}
+              {(flowTab === 'in' || flowTab === 'out') && flow.source && <span className="rounded bg-slate-700/60 px-2 py-0.5 text-xs text-slate-300">数据源：{flow.source}</span>}
             </h2>
-            <div className="flex items-center gap-2 text-sm">
-              <button onClick={() => setFlowTab('in')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${flowTab === 'in' ? 'bg-violet-500 text-white' : 'border border-slate-600 text-slate-300'}`}>
-                净流入榜
-              </button>
-              <button onClick={() => setFlowTab('out')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${flowTab === 'out' ? 'bg-violet-500 text-white' : 'border border-slate-600 text-slate-300'}`}>
-                净流出榜
-              </button>
-              <span className="text-xs text-slate-400">{flow.at && `更新于 ${flow.at}`}</span>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              {([['in', '净流入榜'], ['out', '净流出榜'], ['sector', '板块热点'], ['north', '北向资金'], ['lhb', '龙虎榜']] as const).map(([k, label]) => (
+                <button key={k} onClick={() => setFlowTab(k)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${flowTab === k ? 'bg-violet-500 text-white' : 'border border-slate-600 text-slate-300'}`}>
+                  {label}
+                </button>
+              ))}
+              {(flowTab === 'in' || flowTab === 'out') && <span className="text-xs text-slate-400">{flow.at && `更新于 ${flow.at}`}</span>}
             </div>
           </div>
-          {flow.loading && flow.in.length === 0 ? (
+          {flowTab === 'sector' ? <SectorHotspot openChart={openChart} />
+            : flowTab === 'north' ? <NorthPanel />
+            : flowTab === 'lhb' ? <LhbPanel openChart={openChart} />
+            : flow.loading && flow.in.length === 0 ? (
             <p className="text-sm text-slate-400">正在拉取资金流数据…</p>
           ) : (flowTab === 'in' ? flow.in : flow.out).length === 0 ? (
             <p className="text-sm text-slate-400">
@@ -920,10 +995,12 @@ export default function App() {
               </table>
             </div>
           )}
+          {(flowTab === 'in' || flowTab === 'out') && (
           <p className="mt-3 flex items-start gap-1.5 text-xs text-violet-200/70">
             <AlertTriangle size={13} className="mt-0.5 shrink-0" />
             "主力净流入"是数据商按单笔成交金额划分大单推算的，并非真实机构账户数据，仅作情绪参考；大资金流入不代表会上涨，请勿据此单独决策。非交易时段显示的是最近一个交易日的收盘数据。
           </p>
+          )}
         </section>
 
         {/* Today's action */}
@@ -1072,10 +1149,36 @@ export default function App() {
 
         {/* Ranking table */}
         <section className="rounded-xl border border-slate-700/60 bg-slate-800/60 p-5">
-          <h2 className="mb-4 font-semibold">
+          <h2 className="mb-3 font-semibold">
             因子打分排行榜 Top 15（{dataDate}）
             {isLive && <span className="ml-2 rounded bg-emerald-500/15 px-2 py-0.5 text-xs text-emerald-400">实时计算</span>}
           </h2>
+          {/* 基本面排雷开关组（按用户持久化；开启后在信号与选股结果中过滤） */}
+          <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-slate-700/60 bg-slate-900/40 px-3 py-2 text-xs text-slate-400">
+            <span className="flex items-center gap-1 font-medium text-slate-300">
+              <ShieldAlert size={13} className="text-amber-400" /> 排雷
+            </span>
+            <label className="flex cursor-pointer items-center gap-1.5" title="按名称排除 ST、*ST、退市整理期股票">
+              <input type="checkbox" checked={mineCfg.st} onChange={() => toggleMine('st')} className="accent-red-500" />
+              排除ST/退市
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5" title="排除未来 30 天内有限售股解禁的股票（东财解禁报表，按日更新）">
+              <input type="checkbox" checked={mineCfg.lift} onChange={() => toggleMine('lift')} className="accent-red-500" />
+              排除近30天解禁
+            </label>
+            <label className="flex items-center gap-1.5 opacity-50" title="东财公开减持报表接口暂不可用，该过滤器暂降级，找到可用数据源后启用">
+              <input type="checkbox" checked={mineCfg.holderReduce && HOLDER_REDUCE_AVAILABLE} disabled={!HOLDER_REDUCE_AVAILABLE} className="accent-red-500" />
+              排除大股东减持<span className="text-slate-500">（数据源暂不可用）</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5" title="排除近半年发布业绩预亏/预降公告的股票（东财业绩预告报表，按日更新）">
+              <input type="checkbox" checked={mineCfg.predict} onChange={() => toggleMine('predict')} className="accent-red-500" />
+              排除业绩预亏/预降
+            </label>
+            {mine.removed > 0 && (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">已过滤 {mine.removed} 只</span>
+            )}
+            {mineErr && <span className="text-slate-500">{mineErr}数据源加载失败，对应过滤暂未生效</span>}
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>

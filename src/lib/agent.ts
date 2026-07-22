@@ -3,6 +3,7 @@
 // v2：新增 滑点/冲击成本模型、底仓 T+0 日内做T、可配置决策频率（最低 500ms）
 import { FEE_BUY, FEE_SELL } from './paper'
 import type { MoverRow } from './fundflow'
+import { isTradingDay, tradingDaysBetween } from './calendar'
 
 export interface AgentConfig {
   maxPositions: number  // 最大同时持仓数 1-5
@@ -171,15 +172,13 @@ const fmtTime = (d: Date) =>
   `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
 const dateStr = (d: Date) => fmtTime(d).slice(0, 10)
 const hmStr = (d: Date) => fmtTime(d).slice(11, 16)
-const daysBetween = (a: string, b: string) =>
-  Math.floor((new Date(b + 'T00:00:00').getTime() - new Date(a + 'T00:00:00').getTime()) / 86400000)
+const daysBetween = (a: string, b: string) => tradingDaysBetween(a, b) // 持有天数按交易日计（法定节假日以交易所公告为准）
 
-// A股交易时段：周一至五 09:30-11:30 / 13:00-15:00
-// T+1 以「下一交易日开市」为界——过凌晨 0 点不等于可卖；盘后/夜间/周末不得成交。
-// （未含法定节假日：无交易日历数据源；节假日报价静止，信号分通常不会达标，残余风险可接受）
+// A股交易时段：交易日（周一至五且非法定节假日）09:30-11:30 / 13:00-15:00
+// T+1 以「下一交易日开市」为界——过凌晨 0 点不等于可卖；盘后/夜间/周末/节假日不得成交。
+// 法定节假日表见 lib/calendar.ts（以交易所公告为准）；表外日期按工作日处理，残余风险可接受
 export function inTradingSession(d: Date): boolean {
-  const day = d.getDay()
-  if (day === 0 || day === 6) return false
+  if (!isTradingDay(d)) return false
   const hm = hmStr(d)
   return (hm >= '09:30' && hm <= '11:30') || (hm >= '13:00' && hm < '15:00')
 }
