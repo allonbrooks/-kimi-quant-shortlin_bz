@@ -691,9 +691,9 @@ export default function App() {
                           <defs>
                             {/* 流光渐变：一段高亮光带从左向右循环流动 */}
                             <linearGradient id="equityFlow" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="260" y2="0">
-                              <stop offset="0" stopColor="#38bdf8" stopOpacity="0.25" />
-                              <stop offset="0.5" stopColor="#e0f2fe" />
-                              <stop offset="1" stopColor="#38bdf8" stopOpacity="0.25" />
+                              <stop offset="0" stopColor="#3b82f6" stopOpacity="1" />
+                              <stop offset="0.5" stopColor="#eff6ff" />
+                              <stop offset="1" stopColor="#3b82f6" stopOpacity="1" />
                               <animateTransform attributeName="gradientTransform" type="translate"
                                 from="-260 0" to="1800 0" dur="3.2s" repeatCount="indefinite" />
                             </linearGradient>
