@@ -41,9 +41,9 @@ export async function fetchFundFlow(flow: 'in' | 'out', count = 30): Promise<Fun
       if (!Array.isArray(diff) || !diff.length) continue
       return diff.map((it: any) => ({
         code: it.f12, name: it.f14,
-        price: it.f2, pct: it.f3,
-        mainNet: it.f62, mainPct: it.f184,
-        superNet: it.f66, bigNet: it.f72,
+        price: Number(it.f2) || 0, pct: Number(it.f3) || 0,
+        mainNet: Number(it.f62) || 0, mainPct: Number(it.f184) || 0,
+        superNet: Number(it.f66) || 0, bigNet: Number(it.f72) || 0,
       }))
     } catch { /* 尝试下一个令牌 */ }
   }
