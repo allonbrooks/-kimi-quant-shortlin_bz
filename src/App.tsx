@@ -24,6 +24,7 @@ import ComparePanel from './components/ComparePanel'
 import StockDetail from './components/StockDetail'
 import AlertsCenter from './components/AlertsCenter'
 import CondOrderForm from './components/CondOrderForm'
+import ErrorBoundary from './components/ErrorBoundary'
 import { inTradingSession } from './lib/agent'
 import { recordSnap } from './lib/snapshot'
 import { loadAlerts, evalAlerts, notifyUser, unreadAlerts } from './lib/alerts'
@@ -1006,6 +1007,7 @@ export default function App() {
 
         {/* AI · 量化超短线（通栏，位于模拟盘下方） */}
         <section className="span-all rounded-xl border border-blue-500/40 bg-blue-500/10 p-5">
+          <ErrorBoundary name="AI · 量化超短线">
           <AgentPanel
             user={user}
             openChart={openChart}
@@ -1016,10 +1018,12 @@ export default function App() {
             dlgInput2={dlgInput2}
             setDlgInput2={setDlgInput2}
           />
+          </ErrorBoundary>
         </section>
 
         {/* AI · 策略短线（通栏，位于 AI 量化超短线下方） */}
         <section className="span-all rounded-xl border border-blue-500/40 bg-blue-500/10 p-5">
+          <ErrorBoundary name="AI · 策略短线">
           <StratPanel
             user={user}
             openChart={openChart}
@@ -1032,11 +1036,14 @@ export default function App() {
             poolStocks={poolStocks}
             poolName={POOLS.find(p => p.id === pool)?.name ?? ''}
           />
+          </ErrorBoundary>
         </section>
 
         {/* 策略表现对比（通栏，位于 AI 策略短线下方） */}
         <section className="span-all rounded-xl border border-slate-700/60 bg-slate-800/60 p-5">
+          <ErrorBoundary name="策略表现对比">
           <ComparePanel user={user} />
+          </ErrorBoundary>
         </section>
 
         {/* Fund flow monitor */}
@@ -1059,7 +1066,7 @@ export default function App() {
           </div>
           {flowTab === 'sector' ? <SectorHotspot openChart={openChart} />
             : flowTab === 'north' ? <NorthPanel />
-            : flowTab === 'lhb' ? <LhbPanel openChart={openChart} />
+            : flowTab === 'lhb' ? <ErrorBoundary name="龙虎榜"><LhbPanel openChart={openChart} /></ErrorBoundary>
             : flow.loading && flow.in.length === 0 ? (
             <p className="text-sm text-slate-400">正在拉取资金流数据…</p>
           ) : (flowTab === 'in' ? flow.in : flow.out).length === 0 ? (

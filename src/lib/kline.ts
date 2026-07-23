@@ -31,8 +31,9 @@ function loadVar(url: string, varName: string, timeout = 15000): Promise<any> {
   })
 }
 
+// 注意：web.ifzq.gtimg.cn 已被腾讯 WAF（stgw）接管，返回 501 + 跳转脚本，
+// JSONP 注入会执行该脚本把整页重定向到 waf.tencent.com（白屏根因），永久移除该 host。
 const KLINE_HOSTS = [
-  (sec: string, v: string, days: number) => `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sec},day,,,${days},qfq&_var=${v}`,
   (sec: string, v: string, days: number) => `https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sec},day,,,${days},qfq&_var=${v}`,
   (sec: string, v: string, days: number) => `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=${sec},day,,,${days},qfq&_var=${v}`,
 ]

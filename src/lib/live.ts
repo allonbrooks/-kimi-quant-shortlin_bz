@@ -54,8 +54,8 @@ function loadVar(url: string, varName: string, timeout = 15000): Promise<any> {
   })
 }
 
+// 注意：web.ifzq.gtimg.cn 已被腾讯 WAF 接管（501 + 恶意跳转脚本，会经 JSONP 执行并重定向整页），永久移除。
 const KLINE_HOSTS = [
-  (sec: string, v: string) => `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sec},day,,,${LOOKBACK},qfq&_var=${v}`,
   (sec: string, v: string) => `https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sec},day,,,${LOOKBACK},qfq&_var=${v}`,
   (sec: string, v: string) => `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=${sec},day,,,${LOOKBACK},qfq&_var=${v}`,
 ]
@@ -87,11 +87,13 @@ export async function ensureKlines(
   const data = new Map<string, Map<string, [number, number]>>()
   let done = 0
   const queue = [...stocks]
-  await Promise.all(Array.from({ length: 8 }, async () => {
+  // 并发 4 + 每票小间隔：避免突发流量触发腾讯 WAF（触发后返回 501 + 跳转脚本，会重定向整页）
+  await Promise.all(Array.from({ length: 4 }, async () => {
     while (queue.length) {
       const s = queue.shift()!
       try { data.set(s.code, await fetchStock(s.code)) } catch { /* 单只失败跳过 */ }
       onProgress(++done, stocks.length)
+      await new Promise(r => setTimeout(r, 50))
     }
   }))
   if (data.size < stocks.length * 0.5) throw new Error('行情数据不足')

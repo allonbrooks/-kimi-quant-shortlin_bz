@@ -100,7 +100,8 @@ function loadVar(url: string, varName: string, timeout = 15000): Promise<any> {
 }
 
 // 当日分时走势（每分钟）
-const IFZQ_HOSTS = ['https://web.ifzq.gtimg.cn', 'https://ifzq.gtimg.cn', 'https://proxy.finance.qq.com/ifzqgtimg']
+// 注意：web.ifzq.gtimg.cn 已被腾讯 WAF 接管（501 + 跳转脚本，会经 JSONP 重定向整页），永久移除。
+const IFZQ_HOSTS = ['https://ifzq.gtimg.cn', 'https://proxy.finance.qq.com/ifzqgtimg']
 async function loadVarRetry(path: string, varName: string) {
   let lastErr: any = null
   for (const host of IFZQ_HOSTS) {
