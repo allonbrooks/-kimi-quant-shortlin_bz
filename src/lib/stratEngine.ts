@@ -25,6 +25,11 @@ export interface StratAiCfg {
   slippageBps: number         // 滑点（基点，双边各计）
   impactBpsPerMillion: number // 冲击成本（基点 / 每百万元成交额）
   forceCloseHm: string        // 超期持仓尾盘强制平仓时间 'HH:MM'
+  // —— 市场情绪闸门（退潮期拦截所有策略新开仓，只平仓）——
+  sentimentGateOn: boolean    // 情绪闸门开关
+  sentMinLimitUps: number     // 昨日涨停家数下限（低于则退潮）
+  sentMinPremium: number      // 涨停股次日平均溢价下限 %（低于则退潮）
+  sentMaxBrokenRate: number   // 炸板率上限 %（高于则退潮）
 }
 
 export const DEFAULT_STRAT_AI_CFG: StratAiCfg = {
@@ -33,6 +38,7 @@ export const DEFAULT_STRAT_AI_CFG: StratAiCfg = {
   dayLossCircuitPct: 3, drawdownPausePct: 8,
   slippageBps: 10, impactBpsPerMillion: 5,
   forceCloseHm: '14:45',
+  sentimentGateOn: true, sentMinLimitUps: 30, sentMinPremium: 0, sentMaxBrokenRate: 50,
 }
 
 const aiCfgKey = (user: string) => `strat_ai_cfg_v1_${user}`
@@ -145,6 +151,11 @@ export interface StratMarket {
   prices: Record<string, Record<string, number>>          // live.prices: code -> date -> close
   quotes: Record<string, { price: number; prevClose?: number }>
   firstboard?: import('./firstboard').FbCandidate[]       // 「低位潜伏首板」实时候选（StratPanel 预拉取）
+  pullbackgun?: import('./pullbackgun').GunCand[]         // 「涨停回马枪」实时候选
+  singleyang?: import('./singleyang').SyCand[]            // 「单阳不破」实时候选
+  trendpack?: import('./trendpack').TpCand[]              // 「趋势合力」实时候选
+  weaktostrong?: import('./weaktostrong').W2sCand[]       // 「弱转强」实时候选
+  sentiment?: import('./sentiment').SentimentInfo         // 市场情绪闸门状态
 }
 
 export interface StratEvent { kind: 'buy' | 'sell'; text: string }
@@ -162,6 +173,16 @@ function histCloses(mkt: StratMarket, code: string, today: string): number[] {
 }
 const ma = (closes: number[], n: number) =>
   closes.length >= n ? closes.slice(-n).reduce((s, v) => s + v, 0) / n : null
+
+// 5 日线下穿 10 日线（把现价并入今日收盘价判断，趋势合力/涨停回马枪的离场条件）
+function maCrossDown(mkt: StratMarket, code: string, today: string, px: number): boolean {
+  const hist = histCloses(mkt, code, today)
+  if (hist.length < 10) return false
+  const now5 = ma([...hist, px], 5), now10 = ma([...hist, px], 10)
+  const prev5 = ma(hist, 5), prev10 = ma(hist, 10)
+  return now5 != null && now10 != null && prev5 != null && prev10 != null
+    && now5 < now10 && prev5 >= prev10
+}
 
 // 策略专属买入条件（通用条件：信号分、当日涨幅区间在 runStratScan 里统一检查）
 // 返回 null 表示通过；否则返回未通过原因（写入日志可审计）
@@ -202,6 +223,11 @@ function kindGate(def: StrategyDef, p: StrategyParams, px: number, pct: number, 
       return null // Top1 约束在 runStratScan 里统一处理
     case 'firstboard':
       return null // 量比/换手/成交额/低位/无涨停/主力资金等条件已在 scanFirstboard 实时筛选中全部应用
+    case 'pullbackgun':
+    case 'singleyang':
+    case 'trendpack':
+    case 'weaktostrong':
+      return null // 形态/趋势/资金条件已在各自实时扫描器中全部应用
   }
 }
 
@@ -241,6 +267,9 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
     if (sp) {
       if (pnlPct * 100 <= sp.stopLoss) reason = `止损：收益 ${(pnlPct * 100).toFixed(1)}% 触及止损线 ${sp.stopLoss}%`
       else if (pnlPct * 100 >= sp.takeProfit) reason = `止盈：收益 +${(pnlPct * 100).toFixed(1)}% 达到止盈线 +${sp.takeProfit}%`
+      else if ((def!.kind === 'trendpack' || def!.kind === 'pullbackgun')
+        && maCrossDown(mkt, p.code, today, px))
+        reason = '趋势破位：5 日线下穿 10 日线，按策略纪律离场'
       else if (holdDays >= def!.exitDays && inWindow(hm, def!.sellWindow))
         reason = `纪律离场：持有 ${holdDays} 日达到策略设定的 ${def!.exitDays} 日，在卖出窗口 ${def!.sellWindow[0]}-${def!.sellWindow[1]} 内离场`
       else if (holdDays >= sp.maxHoldDays && hm >= aiCfg.forceCloseHm)
@@ -297,7 +326,17 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
       text: `账户回撤暂停：净值 ¥${equity.toFixed(0)} 自高点 ¥${peakEquity.toFixed(0)} 回撤 ${(drawdown * 100).toFixed(1)}%，达到 ${aiCfg.drawdownPausePct}% 暂停线，所有策略暂停开仓（仅允许平仓），待净值回升后自动恢复`,
     })
   }
-  const riskBlocked = circuitOn || ddPauseOn
+  // 市场情绪闸门：退潮期拦截所有策略新开仓（只平仓），情绪恢复自动解除
+  const sent = mkt.sentiment
+  const sentBlocked = !!aiCfg.sentimentGateOn && !!sent?.blocked
+  if (sentBlocked && emptyLogged.__sentiment__ !== today) {
+    emptyLogged.__sentiment__ = today
+    logs.push({
+      time: t, type: 'risk',
+      text: `市场退潮期，情绪闸门拦截开仓（${sent!.reasons.join('；')}）：所有策略只平仓不开仓，情绪恢复正常后自动解除`,
+    })
+  }
+  const riskBlocked = circuitOn || ddPauseOn || sentBlocked
 
   // c) 单日全局新开仓笔数（按当日成交记录里的买入笔数 + 本轮已开仓计）
   const todayBuyCount = trades.filter(x => x.action === '买入' && x.time.slice(0, 10) === today).length
@@ -326,17 +365,25 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
     // 候选评估（记录第一名未通过原因，用于空仓日志说明）
     const passed: { sig: { code: string; name: string; score: number }; px: number; pct: number }[] = []
     let bestReject = ''
-    if (def.kind === 'firstboard') {
-      // 「低位潜伏首板」：候选来自实时全市场筛选（量比/换手/成交额/低位/无涨停/主力资金已在扫描端把关）
-      const cands = mkt.firstboard ?? []
-      for (const c of cands) {
+    // 外部实时扫描器候选（首板/回马枪/单阳不破/趋势合力/弱转强：全部条件已在扫描端把关）
+    const isExt = def.kind === 'firstboard' || def.kind === 'pullbackgun' || def.kind === 'singleyang'
+      || def.kind === 'trendpack' || def.kind === 'weaktostrong'
+    const extCands: { code: string; name: string; price: number; pct: number; score: number }[] | undefined =
+      def.kind === 'firstboard' ? mkt.firstboard
+      : def.kind === 'pullbackgun' ? mkt.pullbackgun
+      : def.kind === 'singleyang' ? mkt.singleyang
+      : def.kind === 'trendpack' ? mkt.trendpack
+      : def.kind === 'weaktostrong' ? mkt.weaktostrong
+      : undefined
+    if (isExt) {
+      for (const c of extCands ?? []) {
         if (positions.some(p => p.code === c.code)) continue
         const px = mkt.quotes[c.code]?.price ?? c.price
         if (!(px > 0)) continue
         if (c.score < sp.minScore) { if (!bestReject) bestReject = `${c.name} 评分 ${c.score} < 阈值 ${sp.minScore}`; continue }
         passed.push({ sig: { code: c.code, name: c.name, score: c.score }, px, pct: c.pct })
       }
-      if (!cands.length) bestReject = '首板实时扫描暂无全部条件达标的标的（量比/低位/无涨停/主力资金连入任一不满足，或数据源限流）'
+      if (!(extCands?.length)) bestReject = `「${def.name}」实时扫描暂无全部条件达标的标的（形态/量能/资金/情绪任一不满足，或数据源限流）`
     } else {
       for (const sig of mkt.signals) {
         if (positions.some(p => p.code === sig.code)) continue
@@ -359,7 +406,7 @@ export function runStratScan(acc: StratAccount, defs: StrategyDef[], mkt: StratM
       // 无合格标的坚决不开仓：每策略每日只记一条空仓原因日志
       if (emptyLogged[def.id] !== today) {
         emptyLogged[def.id] = today
-        const candCount = def.kind === 'firstboard' ? (mkt.firstboard?.length ?? 0) : mkt.signals.length
+        const candCount = isExt ? (extCands?.length ?? 0) : mkt.signals.length
         logs.push({
           time: t, type: 'scan', strategy: def.name,
           text: candCount

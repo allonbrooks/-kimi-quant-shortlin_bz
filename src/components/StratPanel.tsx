@@ -18,6 +18,11 @@ import {
   STRATEGIES, loadStratCfg, saveStratCfg, effectiveParams, defaultParams,
 } from '../lib/strategies'
 import { scanFirstboard } from '../lib/firstboard'
+import { scanPullbackGun } from '../lib/pullbackgun'
+import { scanSingleYang } from '../lib/singleyang'
+import { scanTrendPack } from '../lib/trendpack'
+import { scanWeakToStrong } from '../lib/weaktostrong'
+import { fetchSentiment, type SentimentInfo } from '../lib/sentiment'
 import type { StratCfg, StrategyParams, RiskLevel } from '../lib/strategies'
 import { inTradingSession, agentFmtTime } from '../lib/agent'
 import { fetchUlistQuotes } from '../lib/fundflow'
@@ -46,6 +51,11 @@ const TAG_CLS: Record<string, string> = {
   pullback: 'border-teal-500/40 bg-teal-500/10 text-teal-300',
   reversal: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
   leader: 'border-red-500/40 bg-red-500/10 text-red-300',
+  firstboard: 'border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300',
+  pullbackgun: 'border-orange-500/40 bg-orange-500/10 text-orange-300',
+  singleyang: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300',
+  trendpack: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300',
+  weaktostrong: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
 }
 const StratTag = ({ id, name }: { id: string; name: string }) => (
   <span className={`shrink-0 rounded border px-1 py-px text-[10px] ${TAG_CLS[id] ?? 'border-slate-500/40 bg-slate-500/10 text-slate-300'}`}>
@@ -81,6 +91,7 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
   const [showAiSettings, setShowAiSettings] = useState(false)
   const [statDetail, setStatDetail] = useState<null | 'pnl' | 'dayPnl' | 'trades'>(null)
   const [showBacktest, setShowBacktest] = useState(false)
+  const [sentiment, setSentiment] = useState<SentimentInfo | null>(null)
   const stateRef = useRef({ account, cfg, aiCfg, running, signals, prices })
   stateRef.current = { account, cfg, aiCfg, running, signals, prices }
   const scanBusy = useRef(false)
@@ -89,6 +100,16 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
     setAccount(a)
     if (a) saveStratAccount(user, a)
   }, [user])
+
+  // 市场情绪闸门状态：启动即拉取一次，之后每 30 分钟刷新（fetchSentiment 内部也有 30 分钟缓存）
+  useEffect(() => {
+    if (!aiCfg.sentimentGateOn) { setSentiment(null); return }
+    let stop = false
+    const pull = () => fetchSentiment(aiCfg).then(s => { if (!stop) setSentiment(s) }).catch(() => { /* 保持旧值 */ })
+    pull()
+    const t = setInterval(pull, 30 * 60 * 1000)
+    return () => { stop = true; clearInterval(t) }
+  }, [aiCfg])
 
   // —— 一轮评估：拉实时报价 → 引擎按策略窗口决策 ——
   const scan = useCallback(async (manual = false) => {
@@ -101,24 +122,44 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
     scanBusy.current = true
     setScanning(true)
     try {
-      // 「低位潜伏首板」实时候选：仅在该策略启用且处于买入窗口时拉取（扫描器内部 60 秒缓存）
+      // 实时选股器预拉取：仅在策略启用、AI 运行中、处于买入窗口且交易时段时拉取（各扫描器内部 60 秒缓存）
       const now0 = new Date()
       const enabledDefs = STRATEGIES
         .filter(d => st.cfg.enabled.includes(d.id))
         .map(d => ({ ...d, params: effectiveParams(st.cfg, d.id) }))
-      let fbList: import('../lib/firstboard').FbCandidate[] | undefined
-      const fbDef = st.running ? enabledDefs.find(d => d.kind === 'firstboard') : undefined
-      if (fbDef && inTradingSession(now0)) {
-        const hm = agentFmtTime(now0).slice(11, 16)
-        if (hm >= fbDef.buyWindow[0] && hm <= fbDef.buyWindow[1]) {
-          try { fbList = (await scanFirstboard(fbDef.params)).list } catch { fbList = [] }
-        }
-      }
-      // 报价：持仓 + 信号榜 + 首板候选（买卖决策都需要最新价与昨收）
+      const hm0 = agentFmtTime(now0).slice(11, 16)
+      const needScan = (kind: string) =>
+        st.running && inTradingSession(now0)
+          ? enabledDefs.find(d => d.kind === kind && hm0 >= d.buyWindow[0] && hm0 <= d.buyWindow[1])
+          : undefined
+      const fbDef = needScan('firstboard')
+      const gunDef = needScan('pullbackgun')
+      const syDef = needScan('singleyang')
+      const tpDef = needScan('trendpack')
+      const w2sDef = needScan('weaktostrong')
+      const [fbRes, gunRes, syRes, tpRes, w2sRes, sentRes] = await Promise.all([
+        fbDef ? scanFirstboard(fbDef.params).catch(() => null) : Promise.resolve(null),
+        gunDef ? scanPullbackGun(gunDef.params).catch(() => null) : Promise.resolve(null),
+        syDef ? scanSingleYang(syDef.params).catch(() => null) : Promise.resolve(null),
+        tpDef ? scanTrendPack(tpDef.params).catch(() => null) : Promise.resolve(null),
+        w2sDef ? scanWeakToStrong(w2sDef.params).catch(() => null) : Promise.resolve(null),
+        st.aiCfg.sentimentGateOn ? fetchSentiment(st.aiCfg).catch(() => null) : Promise.resolve(null),
+      ])
+      const fbList = fbRes?.list
+      const gunList = gunRes?.list
+      const syList = syRes?.list
+      const tpList = tpRes?.list
+      const w2sList = w2sRes?.list
+      if (sentRes) setSentiment(sentRes)
+      // 报价：持仓 + 信号榜 + 各扫描器候选（买卖决策都需要最新价与昨收）
       const codes = Array.from(new Set([
         ...st.account.positions.map(p => p.code),
         ...st.signals.map(s => s.code),
         ...(fbList ?? []).map(c => c.code),
+        ...(gunList ?? []).map(c => c.code),
+        ...(syList ?? []).map(c => c.code),
+        ...(tpList ?? []).map(c => c.code),
+        ...(w2sList ?? []).map(c => c.code),
       ]))
       let q: Record<string, { price: number; prevClose?: number }> = {}
       if (codes.length) {
@@ -135,7 +176,12 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
       if (st.running && st.account) {
         // 启用的策略 → 带上用户覆盖后的生效参数
         const defs = enabledDefs
-        const mkt: StratMarket = { signals: st.signals, prices: st.prices, quotes: { ...quotes, ...q }, firstboard: fbList }
+        const mkt: StratMarket = {
+          signals: st.signals, prices: st.prices, quotes: { ...quotes, ...q },
+          firstboard: fbList, pullbackgun: gunList, singleyang: syList,
+          trendpack: tpList, weaktostrong: w2sList,
+          sentiment: sentRes ?? undefined,
+        }
         const { acc, events } = runStratScan(st.account, defs, mkt, now, st.aiCfg)
         persist(acc)
         for (const e of events) showToast(e.text, e.kind === 'buy' ? 'info' : 'success')
@@ -276,6 +322,21 @@ export default function StratPanel({ user, openChart, showToast, setDlg, setDlgI
               className="inline-flex animate-pulse items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300"
               title={`账户回撤暂停：净值 ¥${risk.equity.toFixed(0)} 自高点 ¥${risk.peakEquity.toFixed(0)} 回撤 ${(risk.drawdown * 100).toFixed(1)}%，达到 ${aiCfg.drawdownPausePct}% 暂停线。所有策略暂停开仓（仅允许平仓），净值回升后自动恢复。`}>
               <AlertTriangle size={11} /> 回撤暂停
+            </span>
+          )}
+          {/* 市场情绪闸门徽章：退潮期拦截所有策略新开仓，悬停查看明细 */}
+          {aiCfg.sentimentGateOn && sentiment && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                sentiment.blocked
+                  ? 'animate-pulse border-red-500/50 bg-red-500/15 text-red-300'
+                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'}`}
+              title={[
+                `市场情绪（基准日 ${sentiment.baseDate}）：昨日涨停 ${sentiment.limitUps ?? '--'} 家 · 最高连板 ${sentiment.maxChain ?? '--'} 板 · 涨停股今日平均溢价 ${sentiment.premium ?? '--'}% · 炸板率 ${sentiment.brokenRate ?? '--'}%`,
+                sentiment.blocked ? `退潮原因：${sentiment.reasons.join('；')}。所有策略只平仓不开仓，情绪恢复自动解除。` : '情绪正常，策略按各自窗口开仓。',
+                sentiment.degraded.length ? `数据降级：${sentiment.degraded.join('；')}` : '',
+              ].filter(Boolean).join('\n')}>
+              {sentiment.blocked ? '🔴 退潮期' : '🟢 情绪正常'}
             </span>
           )}
         </h2>
@@ -725,6 +786,34 @@ function AiSettingsModal({ cfg, onSave, onClose }: {
           </p>
         </div>
 
+        {/* 市场情绪闸门 */}
+        <div className={group}>
+          <div className={groupTitle}>市场情绪闸门（退潮期拦截所有策略新开仓）</div>
+          <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-700 bg-slate-800/60 px-3 py-2">
+            <span className="text-xs text-slate-300">
+              启用情绪闸门
+              <span className="ml-1 text-slate-500">（头部显示 🟢/🔴 情绪徽章）</span>
+            </span>
+            <input type="checkbox" checked={c.sentimentGateOn} onChange={e => setC({ ...c, sentimentGateOn: e.target.checked })}
+              className="h-4 w-4 accent-blue-500" />
+          </label>
+          <div className="mt-2 grid grid-cols-3 gap-3">
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="昨日涨停家数低于该值判定退潮">涨停家数下限</label>
+              <input className={inp} type="number" min={5} max={200} value={c.sentMinLimitUps}
+                onChange={e => setC({ ...c, sentMinLimitUps: Math.min(200, Math.max(5, Math.floor(num(e.target.value, 30)))) })} /></div>
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="昨日涨停股今日平均涨幅（溢价率）低于该值判定退潮">溢价率下限（%）</label>
+              <input className={inp} type="number" step={0.5} value={c.sentMinPremium}
+                onChange={e => setC({ ...c, sentMinPremium: num(e.target.value, 0) })} /></div>
+            <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="炸板率高于该值判定退潮">炸板率上限（%）</label>
+              <input className={inp} type="number" min={10} max={90} value={c.sentMaxBrokenRate}
+                onChange={e => setC({ ...c, sentMaxBrokenRate: Math.min(90, Math.max(10, num(e.target.value, 50))) })} /></div>
+          </div>
+          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+            每日统计昨日涨停家数 / 最高连板 / 涨停股今日平均溢价 / 炸板率（东财涨停池口径，接口不可达时自动降级并在徽章悬停中标注）；
+            触发退潮时所有策略只平仓不开仓，日志写「市场退潮期，情绪闸门拦截开仓」，情绪恢复正常自动解除。
+          </p>
+        </div>
+
         <div className="mt-4 flex justify-between gap-2">
           <button onClick={() => setC({ ...DEFAULT_STRAT_AI_CFG })} disabled={!modified}
             className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-40">
@@ -830,6 +919,81 @@ function StrategySettingsModal({ strategyId, cfg, onSave, onClose }: {
               <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="主力资金连续净流入天数（数据不可达时降级为仅当日为正）">主力连入天数</label>
                 <input className={inp} type="number" min={1} max={10} value={p.flowDays ?? 3}
                   onChange={e => setP({ ...p, flowDays: Math.min(10, Math.max(1, Math.floor(num(e.target.value, 3)))) })} /></div>
+            </div>
+          </>
+        )}
+        {def.kind === 'pullbackgun' && (
+          <>
+            <p className="mt-3 text-xs font-medium text-slate-300">回马枪专属条件（N字低吸）</p>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="涨停后回调最少交易日">回调最少天数</label>
+                <input className={inp} type="number" min={1} max={5} value={p.hmgPbMin ?? 2}
+                  onChange={e => setP({ ...p, hmgPbMin: Math.min(5, Math.max(1, Math.floor(num(e.target.value, 2)))) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="涨停后回调最多交易日">回调最多天数</label>
+                <input className={inp} type="number" min={2} max={15} value={p.hmgPbMax ?? 8}
+                  onChange={e => setP({ ...p, hmgPbMax: Math.min(15, Math.max(2, Math.floor(num(e.target.value, 8)))) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="涨停日量 ≥ 前5日均量的倍数">涨停放量倍数</label>
+                <input className={inp} type="number" step={0.1} value={p.hmgVolRatio ?? 1.8}
+                  onChange={e => setP({ ...p, hmgVolRatio: num(e.target.value, 1.8) })} /></div>
+            </div>
+          </>
+        )}
+        {def.kind === 'singleyang' && (
+          <>
+            <p className="mt-3 text-xs font-medium text-slate-300">单阳不破专属条件</p>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="大阳线涨幅下限（%）">大阳线涨幅（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.syGainMin ?? 5}
+                  onChange={e => setP({ ...p, syGainMin: num(e.target.value, 5) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="大阳线当日量 ≥ 前5日均量的倍数">大阳线放量倍数</label>
+                <input className={inp} type="number" step={0.1} value={p.syVolRatio ?? 1.5}
+                  onChange={e => setP({ ...p, syVolRatio: num(e.target.value, 1.5) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="横盘区间最大振幅（%）">横盘最大振幅（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.syMaxAmp ?? 8}
+                  onChange={e => setP({ ...p, syMaxAmp: num(e.target.value, 8) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="横盘天数区间（最少-最多）">横盘天数（少/多）</label>
+                <div className="flex gap-1">
+                  <input className={inp} type="number" min={2} max={10} value={p.syDaysMin ?? 4}
+                    onChange={e => setP({ ...p, syDaysMin: Math.min(10, Math.max(2, Math.floor(num(e.target.value, 4)))) })} />
+                  <input className={inp} type="number" min={3} max={15} value={p.syDaysMax ?? 10}
+                    onChange={e => setP({ ...p, syDaysMax: Math.min(15, Math.max(3, Math.floor(num(e.target.value, 10)))) })} />
+                </div></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="突破日量比下限">突破量比下限</label>
+                <input className={inp} type="number" step={0.1} value={p.volRatioMin ?? 1.5}
+                  onChange={e => setP({ ...p, volRatioMin: num(e.target.value, 1.5) })} /></div>
+            </div>
+          </>
+        )}
+        {def.kind === 'trendpack' && (
+          <>
+            <p className="mt-3 text-xs font-medium text-slate-300">趋势合力专属条件</p>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="当日量比下限（放量确认）">量比下限</label>
+                <input className={inp} type="number" step={0.1} value={p.volRatioMin ?? 1.5}
+                  onChange={e => setP({ ...p, volRatioMin: num(e.target.value, 1.5) })} /></div>
+            </div>
+            <p className="mt-1.5 text-[11px] text-slate-500">多头排列（MA5&gt;MA10&gt;MA20&gt;MA60）与 20 日新高为固定条件；主力净流入字段缺失时自动降级为仅量价条件。</p>
+          </>
+        )}
+        {def.kind === 'weaktostrong' && (
+          <>
+            <p className="mt-3 text-xs font-medium text-slate-300">弱转强专属条件（高风险）</p>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="高开型：开盘涨幅下限（%）">高开下限（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.w2sGapMin ?? 2}
+                  onChange={e => setP({ ...p, w2sGapMin: num(e.target.value, 2) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="高开型：开盘涨幅上限（%）">高开上限（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.w2sGapMax ?? 7}
+                  onChange={e => setP({ ...p, w2sGapMax: num(e.target.value, 7) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="低开翻红型：低开下限（%，负数）">低开下限（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.w2sLowOpen ?? -4}
+                  onChange={e => setP({ ...p, w2sLowOpen: num(e.target.value, -4) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="低开翻红型：翻红涨幅下限（%）">翻红涨幅（%）</label>
+                <input className={inp} type="number" step={0.5} value={p.w2sRedMin ?? 1}
+                  onChange={e => setP({ ...p, w2sRedMin: num(e.target.value, 1) })} /></div>
+              <div><label className="mb-1 block truncate whitespace-nowrap text-xs text-slate-400" title="高开型开盘量比下限（量能放大代理）">开盘量比下限</label>
+                <input className={inp} type="number" step={0.1} value={p.volRatioMin ?? 1.5}
+                  onChange={e => setP({ ...p, volRatioMin: num(e.target.value, 1.5) })} /></div>
             </div>
           </>
         )}

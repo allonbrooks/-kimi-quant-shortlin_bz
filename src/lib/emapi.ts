@@ -39,6 +39,21 @@ export async function emClist(opts: {
   throw new Error('empty')
 }
 
+// 指定代码批量实时报价（ulist，fields 自定义，双令牌回退，失败返回 []）
+export async function emUlist(codes: string[], fields: string): Promise<any[]> {
+  if (!codes.length) return []
+  const secids = codes.map(c => `${c.startsWith('6') ? '1' : '0'}.${c}`).join(',')
+  for (const ut of [EM_UT, EM_UT_LEGACY]) {
+    try {
+      const res = await emJsonp(
+        `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&fields=${fields}&ut=${ut}&secids=${secids}`)
+      const list = res?.data?.diff
+      if (Array.isArray(list)) return list
+    } catch { /* 尝试下一个令牌 */ }
+  }
+  return []
+}
+
 // datacenter-web 报表 JSONP（callback= 回调参数）
 export interface DcQuery {
   reportName: string

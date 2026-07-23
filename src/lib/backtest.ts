@@ -23,6 +23,10 @@ export const DEFAULT_VOL_RATIO: Record<string, number> = {
   reversal: 0, // reversal 用缩量条件
   leader: 1.5,
   firstboard: 3,
+  pullbackgun: 0,
+  singleyang: 1.5,
+  trendpack: 1.5,
+  weaktostrong: 0,
 };
 
 export function defaultBtParams(def: StrategyDef): BtParams {
@@ -156,6 +160,88 @@ function entryOk(
       if (volRatio < (p.volRatioMin ?? 3) || volRatio > (p.volRatioMax ?? 10))
         return false;
       return true;
+    }
+    case 'pullbackgun': {
+      // 涨停回马枪（历史完整回测）：放量涨停 → 缩量回调不破涨停日最低价 → 当日企稳翻红
+      const lim = limitPctOf(code ?? '');
+      const pbMin = p.hmgPbMin ?? 2;
+      const pbMax = p.hmgPbMax ?? 8;
+      const limVol = p.hmgVolRatio ?? 1.8;
+      if (i < pbMin + 7) return false;
+      for (let j = i - pbMin; j >= Math.max(6, i - pbMax); j--) {
+        const lj = rows[j];
+        const chgJ = (lj.close / rows[j - 1].close - 1) * 100;
+        if (chgJ < lim) continue; // 非涨停
+        const avg5 = rows.slice(j - 5, j).reduce((s, x) => s + x.vol, 0) / 5 || 1;
+        if (lj.vol < avg5 * limVol) continue; // 非放量涨停
+        const after = rows.slice(j + 1, i); // 回调期（不含当日）
+        if (after.length < pbMin || after.length > pbMax) continue;
+        if (!after.every((x) => x.close >= lj.low)) continue; // 跌破涨停日最低价
+        if (after[after.length - 1].vol >= lj.vol / 2) continue; // 未缩量
+        // 现价在 10 日线上方或 ±2% 内
+        const m10 = ma(closes, i - 1, 10);
+        if (m10 != null && r.close < m10 * 0.98) continue;
+        // 当日企稳：长下影 / 小阳 / 阳包阴，且翻红（chg>0 已由 pctMin≥0 把关时仍需显式确认）
+        if (chg <= 0) continue;
+        const body = Math.abs(r.close - r.open);
+        const lowerShadow = Math.min(r.close, r.open) - r.low;
+        const longShadow = lowerShadow > 0 && lowerShadow >= body * 2;
+        const smallYang = chg <= 2;
+        const engulf = r.open < rows[i - 1].close && r.close > rows[i - 1].open;
+        if (longShadow || smallYang || engulf) return true;
+      }
+      return false;
+    }
+    case 'singleyang': {
+      // 单阳不破（历史完整回测）：放量大阳线 → 缩量横盘不破实底 → 当日放量突破横盘最高价
+      const gainMin = p.syGainMin ?? 5;
+      const yangVol = p.syVolRatio ?? 1.5;
+      const maxAmp = p.syMaxAmp ?? 8;
+      const dMin = p.syDaysMin ?? 4;
+      const dMax = p.syDaysMax ?? 10;
+      if (i < dMin + 8) return false;
+      for (let j = i - dMin - 1; j >= Math.max(6, i - dMax - 2); j--) {
+        const y = rows[j];
+        const gain = (y.close / rows[j - 1].close - 1) * 100;
+        if (gain < gainMin || y.close <= y.open) continue;
+        const avg5 = rows.slice(j - 5, j).reduce((s, x) => s + x.vol, 0) / 5 || 1;
+        if (y.vol < avg5 * yangVol) continue;
+        const cons = rows.slice(j + 1, i); // 横盘期（不含当日）
+        if (cons.length < dMin || cons.length > dMax) continue;
+        let hi = -Infinity, lo = Infinity;
+        for (const x of cons) { hi = Math.max(hi, x.high); lo = Math.min(lo, x.low); }
+        if (!(lo > 0) || ((hi - lo) / lo) * 100 >= maxAmp) continue;
+        const floor = Math.min(Math.min(y.open, y.close), y.low);
+        if (!cons.every((x) => x.close >= floor)) continue;
+        if (r.close > hi && volRatio >= p.volRatioMin) return true; // 放量突破横盘最高价
+      }
+      return false;
+    }
+    case 'trendpack': {
+      // 趋势合力（历史回测，主力资金历史不可得——仅量价+趋势条件，结果偏乐观）
+      if (i < 61) return false;
+      const m5 = ma(closes, i - 1, 5), m10 = ma(closes, i - 1, 10);
+      const m20 = ma(closes, i - 1, 20), m60 = ma(closes, i - 1, 60);
+      if (m5 == null || m10 == null || m20 == null || m60 == null) return false;
+      if (!(m5 > m10 && m10 > m20 && m20 > m60)) return false;
+      let hh = -Infinity;
+      for (let k = i - 20; k < i; k++) hh = Math.max(hh, rows[k].close);
+      return r.close > hh && volRatio >= p.volRatioMin;
+    }
+    case 'weaktostrong': {
+      // 弱转强（历史近似回测）：昨日涨停/炸板（盘中触板未封）+ 今日高开 2~7% 且收盘站稳开盘价上方。
+      // 竞价量能与盘中涨速历史数据不可得，仅以日线开收盘近似，结果仅供参数参考。
+      if (i < 2) return false;
+      const lim = limitPctOf(code ?? '');
+      const y = rows[i - 1];
+      const yChg = (y.close / rows[i - 2].close - 1) * 100;
+      const yHighChg = (y.high / rows[i - 2].close - 1) * 100;
+      const wasLimit = yChg >= lim; // 昨日涨停
+      const wasBroken = yHighChg >= lim && yChg < lim; // 昨日炸板（触板未封）
+      if (!wasLimit && !wasBroken) return false;
+      const openPct = (r.open / y.close - 1) * 100;
+      if (openPct < (p.w2sGapMin ?? 2) || openPct > (p.w2sGapMax ?? 7)) return false;
+      return r.close >= r.open; // 站稳开盘价上方
     }
     default:
       return false;
